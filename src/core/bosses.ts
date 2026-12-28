@@ -1,5 +1,8 @@
 import type { BossAffixDef, BossAffixId, ElementType, RealmTier } from './types';
 
+/** 待 5 脉角色技能全部实装后再开启 BOSS 负面词条（当前阶段先关闭，保持纯正爽快体验） */
+export const ENABLE_BOSS_AFFIXES = false;
+
 export const BOSS_AFFIXES: Record<BossAffixId, BossAffixDef> = {
   elem_suppress: {
     id: 'elem_suppress',

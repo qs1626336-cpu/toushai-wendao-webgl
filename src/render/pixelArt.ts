@@ -77,7 +77,12 @@ export function getChunkyTexture(text: string, opts: ChunkyOpts = {}): Texture {
   const botCol = opts.bot ?? '#e8d4a2';
   const key = [text, scale, gap, outline, shadow, depth, topCol, midCol, botCol].join('|');
   const cached = chunkyTexCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // 刷新 LRU 热度，常用字形（如 'X'、常用点数）永远不被提前淘汰
+    chunkyTexCache.delete(key);
+    chunkyTexCache.set(key, cached);
+    return cached;
+  }
 
   const chars = [...String(text)].filter((c) => CHUNKY_FONT[c]);
   let totalW = 0;
@@ -129,12 +134,11 @@ export function getChunkyTexture(text: string, opts: ChunkyOpts = {}): Texture {
 
   const tex = Texture.from(cv);
   tex.source.scaleMode = 'nearest';
-  if (chunkyTexCache.size > 160) {
+  // 切勿对淘汰缓存手动调用 destroy(true)！否则会直接销毁仍在舞台 Sprite 上使用中的 TextureSource，
+  // 导致第 10~12 关后提交骰子瞬间 WebGL 渲染器崩溃黑屏；仅从 Map 移除即可由 PixiJS 内置 GC 安全回收。
+  if (chunkyTexCache.size > 400) {
     const oldestKey = chunkyTexCache.keys().next().value;
-    if (oldestKey) {
-      chunkyTexCache.get(oldestKey)?.destroy(true);
-      chunkyTexCache.delete(oldestKey);
-    }
+    if (oldestKey) chunkyTexCache.delete(oldestKey);
   }
   chunkyTexCache.set(key, tex);
   return tex;

@@ -19,7 +19,7 @@ import type {
 } from './types';
 import { getCharacter } from './characters';
 import { getDifficulty } from './difficulties';
-import { bossAffixesForStage } from './bosses';
+import { ENABLE_BOSS_AFFIXES, bossAffixesForStage } from './bosses';
 import { rollChance } from './rng';
 
 export const ELEMENTS: ElementType[] = ['金', '木', '水', '火', '土'];
@@ -311,7 +311,7 @@ export function stageAt(index: number, realm: RealmTier = 0): StageInfo {
   }
 
   const hp = Math.round((baseHp * diff.hpScale) / 10) * 10;
-  const affixes = bossAffixesForStage(n, realm, diff.extraBossAffixes);
+  const affixes = ENABLE_BOSS_AFFIXES ? bossAffixesForStage(n, realm, diff.extraBossAffixes) : [];
 
   return {
     index,
@@ -979,7 +979,8 @@ export function victory(
 }
 
 export function charmChoices(owned: number[], count = 3, rng: () => number = Math.random): number[] {
-  const left = CHARMS.filter((c) => !owned.includes(c.id));
+  // 未开启 BOSS 负面词条时隐藏「清心铃」(id=20)，避免抽到无用死符
+  const left = CHARMS.filter((c) => !owned.includes(c.id) && (ENABLE_BOSS_AFFIXES || c.id !== 20));
   const picked: number[] = [];
   while (picked.length < count && left.length) {
     const tiers = ([0, 1, 2] as const).filter((k) => left.some((c) => c.tier === k));

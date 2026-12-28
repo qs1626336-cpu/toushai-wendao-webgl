@@ -13,6 +13,7 @@ import {
   stageAt,
 } from '../src/core/rules';
 import { CHARACTER_ORDER, CHARACTERS } from '../src/core/characters';
+import { ENABLE_BOSS_AFFIXES, bossAffixesForStage } from '../src/core/bosses';
 import { DIFFICULTIES, applyClearUnlocks } from '../src/core/difficulties';
 import { createDefaultProfile } from '../src/core/save';
 import { effectiveFraction, rollCappedDebuffs, rollChance } from '../src/core/rng';
@@ -51,16 +52,20 @@ test('dual-axis unlock progression (clear 炼气 unlocks next char + current 筑
 test('40-stage schedule: 6-stage BOSS, 40th final BOSS in 幽冥鬼殿, 60+ exponential wall', () => {
   assert.equal(stageAt(4, 0).boss, false); // stage 5 is no longer boss
   assert.equal(stageAt(5, 0).boss, true);  // stage 6 is boss!
-  assert.equal(stageAt(5, 0).affixes[0]?.id, 'elem_suppress');
+  assert.equal(bossAffixesForStage(6, 0, 0)[0]?.id, 'elem_suppress');
   assert.equal(stageAt(11, 0).boss, true); // stage 12
-  assert.equal(stageAt(11, 0).affixes[0]?.id, 'coin_thief');
+  assert.equal(bossAffixesForStage(12, 0, 0)[0]?.id, 'coin_thief');
   assert.equal(stageAt(29, 0).boss, true); // stage 30
-  assert.equal(stageAt(29, 0).affixes[0]?.id, 'heavy_strike');
+  assert.equal(bossAffixesForStage(30, 0, 0)[0]?.id, 'heavy_strike');
 
   const s40 = stageAt(CLEAR_STAGE - 1, 3);
   assert.equal(s40.finalBoss, true);
   assert.equal(s40.sceneName, '幽冥鬼殿');
-  assert.ok(s40.affixes.some((a) => a.id === 'heavenly_phase2'));
+  assert.ok(bossAffixesForStage(CLEAR_STAGE, 3, 1).some((a) => a.id === 'heavenly_phase2'));
+  if (!ENABLE_BOSS_AFFIXES) {
+    assert.equal(stageAt(5, 0).affixes.length, 0);
+    assert.equal(s40.affixes.length, 0);
+  }
 
   const s42 = stageAt(41, 0);
   assert.equal(s42.endless, true);

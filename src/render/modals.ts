@@ -12,8 +12,6 @@ import {
   RELICS,
   SCROLLS,
   boosted,
-  effectiveLuck,
-  effectiveResist,
   fmtHp,
   fmtMult,
   healCost,
@@ -305,6 +303,17 @@ function buildRelicDemoRow(textures: GameTextures, relicId: number): Container |
   }
 }
 
+/** 关闭次级弹窗时自动回到应处的必选弹窗（择符/黑市/结算），彻底杜绝误跳过开局择符！ */
+function closeOverlay(host: ModalHost): void {
+  const run = host.engine.run;
+  const phase = host.engine.battle.phase;
+  if (!run.pickedOpening) host.setModal('opening');
+  else if (run.shop) host.setModal('shop');
+  else if (phase === 'cleared' || phase === 'lost') host.setModal('result');
+  else host.setModal(null);
+  host.rebuild();
+}
+
 export function renderBattleModal(layer: Container, modal: BattleModalType, host: ModalHost): void {
   if (!modal) return;
 
@@ -317,7 +326,7 @@ export function renderBattleModal(layer: Container, modal: BattleModalType, host
   mask.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x05090d, alpha: 0.82 });
   mask.eventMode = 'static';
   if (['guide', 'details', 'settings', 'charm_info', 'bag_info', 'wash_confirm', 'low_pool'].includes(modal)) {
-    mask.on('pointerup', () => { host.setModal(null); host.rebuild(); });
+    mask.on('pointerup', () => { closeOverlay(host); });
   } else if (['shop_info', 'shop_pool', 'refine_pick'].includes(modal)) {
     mask.on('pointerup', () => {
       host.setShopInspect(null);
@@ -453,6 +462,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     disabled: run.coins < shop.refreshCost,
     fontSize: 15,
     onClick: () => {
+      host.setPendingReplaceOfferIdx(null);
       const r = host.engine.refreshShop();
       host.showToast(r.msg);
       if (r.ok) soundEngine.clatter();
@@ -665,29 +675,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   }
   layer.addChild(relRow);
 
-  // 炼器淬炼行
-  const qY = ly + 486;
-  const quenchNum = Math.min(3, 1 + run.quenchPity + effectiveLuck(run));
-  const qBtn = createButton({
-    w: lw - 24,
-    h: 52,
-    label: shop.quenchUsed ? '本场炼器淬炼已使用' : `炼器淬炼首符（成功率 ${quenchNum}/3 · 7点）`,
-    subLabel: '失败不亏：自动叠火候提升下次成功率',
-    disabled: shop.quenchUsed || run.charms.length === 0 || run.coins < 7,
-    accent: PALETTE.amber,
-    fontSize: 14,
-    onClick: () => {
-      const r = host.engine.quenchCharm(run.charms[0]);
-      host.showToast(r.msg, 2.5);
-      if (r.hit) soundEngine.sample('spellSound', 0.7, 1.15);
-      else soundEngine.tick(0);
-      host.rebuild();
-    },
-  });
-  qBtn.position.set(lx + 12, qY);
-  layer.addChild(qBtn);
-
-  // 底部回春丹行
+  // 底部回春丹行（暂不展示未教学的符箓淬炼按钮，等角色与技能体系完善后再统一引入）
   const hY = ly + lh - 86;
   const hg = new Graphics();
   drawStonePanel(hg, lx + 12, hY, lw - 24, 74, { fill: 0x0e2426, border: 0x448a72, rivets: false });
@@ -789,14 +777,20 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     });
     card.addChild(clickZone);
 
+    const maxTradeIn = run.charms.length >= 3
+      ? Math.max(...run.charms.map((id) => sellValue(CHARMS[id].cost)))
+      : 0;
+    const canAffordCharm = run.charms.length >= 3
+      ? run.coins + maxTradeIn >= offer.price
+      : run.coins >= offer.price;
     const buyB = createButton({
       w: cW - 28,
       h: 44,
       label: offer.sold ? '已售出' : `${offer.price}  ${run.charms.length >= 3 ? '折抵替换' : '购买'}`,
       icon: offer.sold ? undefined : host.textures.bagua.coin,
       iconSize: 16,
-      disabled: offer.sold,
-      gold: !offer.sold && run.coins >= offer.price,
+      disabled: offer.sold || !canAffordCharm,
+      gold: !offer.sold && canAffordCharm,
       fontSize: 16,
       onClick: () => {
         if (run.charms.length >= 3) {
@@ -1383,7 +1377,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
     h: 38,
     label: '关闭',
     fontSize: 15,
-    onClick: () => { host.setModal(null); host.rebuild(); },
+    onClick: () => { closeOverlay(host); },
   });
   closeBtn.position.set(mx + mw - 104, my + 11);
   layer.addChild(head, closeBtn);
@@ -1490,7 +1484,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
     const ch = getCharacter(run.characterId);
     const diff = getDifficulty(run.realm);
     const coinRow = makeText(
-      `当前购买点 ${run.coins}   ·   ${ch.name}（${diff.name}）   ·   气运 +${effectiveLuck(run)}   ·   道心抗性 ${Math.round(effectiveResist(run) * 100)}%   ·   历史单手最高 ${run.bestHit}`,
+      `当前购买点 ${run.coins}   ·   ${ch.name}（${diff.name}）   ·   历史单手最高 ${run.bestHit}`,
       17,
       PALETTE.goldBright,
       { bold: true },
@@ -2190,7 +2184,7 @@ function buildSettingsModal(layer: Container, host: ModalHost): void {
     h: 34,
     label: '关闭',
     fontSize: 14,
-    onClick: () => { host.setModal(null); host.rebuild(); },
+    onClick: () => { closeOverlay(host); },
   });
   closeBtn.position.set(mx + mw - 92, my + 13);
   layer.addChild(head, closeBtn);
@@ -2249,8 +2243,7 @@ function buildSettingsModal(layer: Container, host: ModalHost): void {
     fontSize: 17,
     onClick: () => {
       host.engine.retryCurrentStage();
-      host.setModal(null);
-      host.rebuild();
+      closeOverlay(host);
     },
   });
   retryBtn.position.set(mx + 22, my + 344);
@@ -2271,10 +2264,10 @@ function buildSettingsModal(layer: Container, host: ModalHost): void {
   const resumeBtn = createButton({
     w: mw - 44,
     h: 52,
-    label: '继续战斗',
+    label: host.engine.run.pickedOpening ? '继续战斗' : '返回择符',
     gold: true,
     fontSize: 19,
-    onClick: () => { host.setModal(null); host.rebuild(); },
+    onClick: () => { closeOverlay(host); },
   });
   resumeBtn.position.set(mx + 22, my + 414);
   layer.addChild(retryBtn, hallBtn, resumeBtn);

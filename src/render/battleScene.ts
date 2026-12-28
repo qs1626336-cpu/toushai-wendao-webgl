@@ -7,8 +7,6 @@ import {
   CLEAR_STAGE,
   RELICS,
   SPELLS,
-  effectiveLuck,
-  effectiveResist,
   fmtHp,
   fmtMult,
   powerOf,
@@ -499,7 +497,13 @@ export class BattleScene extends Container {
   openTutorial(onDone?: () => void): void {
     this.tutorialStep = 0;
     this.tutorialOnDone = onDone ?? (() => {
-      this.modal = null;
+      this.modal = !this.engine.run.pickedOpening
+        ? 'opening'
+        : this.engine.run.shop
+          ? 'shop'
+          : (this.engine.battle.phase === 'cleared' || this.engine.battle.phase === 'lost')
+            ? 'result'
+            : null;
       this.rebuild();
     });
     this.modal = 'tutorial';
@@ -782,7 +786,16 @@ export class BattleScene extends Container {
           const cb = this.tutorialOnDone;
           this.tutorialOnDone = null;
           if (cb) cb();
-          else { this.modal = null; this.rebuild(); }
+          else {
+            this.modal = !this.engine.run.pickedOpening
+              ? 'opening'
+              : this.engine.run.shop
+                ? 'shop'
+                : (this.engine.battle.phase === 'cleared' || this.engine.battle.phase === 'lost')
+                  ? 'result'
+                  : null;
+            this.rebuild();
+          }
         },
         setInspectCharmId: (id) => { this.inspectCharmId = id; },
         setShopInspect: (t) => { this.shopInspect = t; },
@@ -862,7 +875,7 @@ export class BattleScene extends Container {
     l1.position.set(px + 78, y + 16);
     const l2 = makeText(`${st.sceneName}（${diff.name}）`, 14, st.endless ? PALETTE.violet : 0xd6eee5, { bold: true });
     l2.position.set(px + 78, y + 42);
-    const l3 = makeText(`${ch.name} · 运+${effectiveLuck(run)} 抗${Math.round(effectiveResist(run) * 100)}%`, 12.5, PALETTE.textMuted);
+    const l3 = makeText(`${ch.name} · 翻骰多得购买点`, 12.5, PALETTE.textMuted);
     l3.position.set(px + 78, y + 66);
     this.sidebarLayer.addChild(l1, l2, l3);
 
@@ -884,8 +897,12 @@ export class BattleScene extends Container {
 
     const nextBoss = upcomingBossStageNum(st.stageNum);
     const bossPrev = nextBoss ? stageAt(nextBoss - 1, run.realm) : null;
-    const bTag = bossPrev?.affixes.length
-      ? `${nextBoss}关BOSS：${bossPrev.affixes.map((a) => a.shortTag).join('·')}`
+    const bTag = bossPrev
+      ? (bossPrev.affixes.length
+        ? `${nextBoss}关BOSS：${bossPrev.affixes.map((a) => a.shortTag).join('·')}`
+        : nextBoss === CLEAR_STAGE
+          ? `40关终极鬼王 · ${bossPrev.name}`
+          : `${nextBoss}关镇境妖王 · ${bossPrev.name}`)
       : st.endless
         ? '无尽试炼 · 60关天劫壁垒'
         : '40 关终极鬼王在望';
@@ -2496,6 +2513,7 @@ export class BattleScene extends Container {
   private async resolveHandAnimated(): Promise<void> {
     this.busy = true;
     this.cancelDrag();
+    try {
     const handSnapshot = this.engine.selectedDice();
     const stBefore = this.engine.currentStage();
     const enemyHpBefore = this.engine.battle.enemyHP;
@@ -2908,9 +2926,20 @@ export class BattleScene extends Container {
       soundEngine.sound(220, 0.17, 0.19, 0.45, 0.07, 'noise');
       this.modal = 'result';
     }
-
-    this.busy = false;
-    this.rebuild();
+    } finally {
+      this.arenaEngine.action = null;
+      this.arenaEngine.still = null;
+      this.tallyActive = false;
+      this.tallyLayer.visible = false;
+      this.finalWrap.visible = false;
+      this.tallyShake = 0;
+      this.chipsFlame.target = 0;
+      this.multFlame.target = 0;
+      this.finalFlame.target = 0;
+      soundEngine.stopFireLoop(true);
+      this.busy = false;
+      this.rebuild();
+    }
   }
 
   private buildHandBreakdownBar(pText: string, eText: string, cText: string, allLit: boolean): Container {

@@ -804,6 +804,7 @@ export class GameEngine {
     if (replaceCharmId !== undefined) {
       const idx = this.run.charms.indexOf(replaceCharmId);
       if (idx >= 0) this.run.charms.splice(idx, 1);
+      if (replaceCharmId === 12) this.run.shuangxiu = 0;
       delete this.run.charmMeta[replaceCharmId];
     }
     this.run.charms.push(offer.id);
@@ -825,6 +826,7 @@ export class GameEngine {
     }
     const refund = sellValue(CHARMS[charmId].cost);
     this.run.charms = this.run.charms.filter((id) => id !== charmId);
+    if (charmId === 12) this.run.shuangxiu = 0;
     delete this.run.charmMeta[charmId];
     this.run.coins += refund;
     this.persist();

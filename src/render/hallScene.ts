@@ -230,7 +230,7 @@ export class HallScene extends Container {
         hero.position.set(cardW * 0.5, 118);
         card.addChild(hero);
 
-        const desc = makeText('山门正统 · 翻骰多得购买点 · 高道心抗性', 13, PALETTE.textCream, {
+        const desc = makeText('山门正统 · 翻骰触发牌型多得购买点', 13, PALETTE.textCream, {
           align: 'center',
           wordWrapWidth: cardW - 24,
         });
@@ -356,7 +356,7 @@ export class HallScene extends Container {
     const hTitle = makeText(`${curChar.name}  ·  ${curDiff.name}试炼`, 28, PALETTE.goldBright, { bold: true });
     hTitle.position.set(tx, lowerY + 24);
     const hStat = makeText(
-      `气血上限 5 格   ·   基础道心抗性 ${this.selectedRealm >= 3 ? '50%' : this.selectedRealm >= 1 ? '35%' : '25%'}   ·   40 关主线 + 无尽`,
+      `气血上限 5 格   ·   每 6 关迎战镇境妖王   ·   40 关主线 + 无尽`,
       15,
       PALETTE.jade,
       { wordWrapWidth: tw },
