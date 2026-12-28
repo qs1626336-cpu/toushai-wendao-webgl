@@ -1,0 +1,3030 @@
+import { Container, type FederatedPointerEvent, Graphics, Sprite, Text } from 'pixi.js';
+import type { CastOutcome, GameEngine } from '../core/engine';
+import type { GameTextures } from './assets';
+import { dieKey } from './assets';
+import {
+  CHARMS,
+  CLEAR_STAGE,
+  RELICS,
+  SPELLS,
+  effectiveLuck,
+  effectiveResist,
+  fmtHp,
+  fmtMult,
+  powerOf,
+  runPool,
+  stageAt,
+} from '../core/rules';
+import { getCharacter } from '../core/characters';
+import { getDifficulty } from '../core/difficulties';
+import { upcomingBossStageNum } from '../core/bosses';
+import type { Die, ElementType, LuckReward } from '../core/types';
+import { STAGE_H, STAGE_W, ZONES } from './layout';
+import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
+import {
+  FINAL_TIERS,
+  type FlameSurface,
+  SLAB_PAL,
+  burstFlameSparks,
+  createFlameSurface,
+  digitProfile,
+  getChunkyTexture,
+  stepFlameSurface,
+} from './pixelArt';
+import { PixelArenaEngine } from './arenaEngine';
+import {
+  type BattleModalType,
+  type DetailsTab,
+  type ShopInspectTarget,
+  hasSeenTutorial,
+  markTutorialSeen,
+  renderBattleModal,
+} from './modals';
+import { soundEngine } from '../audio/sound';
+import { platform } from '../platform';
+
+const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const easeOutQuad = (t: number) => 1 - (1 - t) * (1 - t);
+const easeInQuad = (t: number) => t * t;
+const easeInOutQuad = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+const STILL_TAGS: Record<number, string> = {
+  4: '时停 ①',
+  5: '时停 ②',
+  6: '终极时停 ③',
+};
+
+const SEAL_TIER_HEX = ['#67e2b3', '#bc9cff', '#ffbb43'];
+const SEAL_TIER_NUM = [0x67e2b3, 0xbc9cff, 0xffbb43];
+
+function animateMs(ms: number, fn: (q: number) => void): Promise<void> {
+  return new Promise((resolve) => {
+    let start: number | undefined;
+    const step = (now: number) => {
+      if (start === undefined) start = now;
+      const q = ms <= 0 ? 1 : Math.min(1, (now - start) / ms);
+      fn(q);
+      if (q >= 1) resolve();
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+/** 1:1 复刻 v14.2 圆盘内防碰撞随机落点采样（保留相邻骰子对角线间距 > 94） */
+function rolledPositions(count: number): Array<{ x: number; y: number }> {
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let attempt = 0; attempt < 24; attempt++) {
+    pts.length = 0;
+    for (let i = 0; i < 180 && pts.length < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * 128;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (pts.every((p) => Math.hypot(p.x - x, p.y - y) > 94)) pts.push({ x, y });
+    }
+    if (pts.length === count) return pts;
+  }
+  const turn = Math.random() * Math.PI * 2;
+  return Array.from({ length: count }, (_, i) =>
+    i ? { x: 112 * Math.cos(turn + i * 1.57), y: 112 * Math.sin(turn + i * 1.57) } : { x: 0, y: 0 },
+  );
+}
+
+interface PopEffect {
+  node: Container;
+  vy: number;
+  age: number;
+  life: number;
+  startScale: number;
+}
+
+interface StarParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  col: number;
+  size: number;
+  age: number;
+  life: number;
+}
+
+interface SpringAnim {
+  node: Container;
+  age: number;
+  dur: number;
+  fn: (q: number) => void;
+  onDone?: () => void;
+}
+
+interface DragState {
+  dieId: string;
+  die: Die;
+  fromCastIdx: number; // -1 表示来自存骰或新骰区，0..4 表示来自出骰区
+  startX: number;
+  startY: number;
+  moved: boolean;
+  clone: Container | null;
+  sourceNode: Container;
+}
+
+interface TumbleBody {
+  die: Die;
+  node: Container;
+  resin: Sprite;
+  shine: Sprite;
+  luckHalo: Graphics;
+  badge: Container;
+  p: { x: number; y: number };
+  scatterX: number;
+  scatterY: number;
+  dstX: number;
+  dstY: number;
+  angle: number;
+  spin: number;
+  start: number;
+  phase: number;
+  curFrame: number;
+  bounces: number;
+  baseScale: number;
+}
+
+/**
+ * 1:1 完整复刻 v14.2 全部视觉、音效与动效的 WebGL 战斗场景：
+ * - 真实 `cup.png` 盖盅降落、4/10 次摇盅剧震、揭盅飞离 + 21 声空腔哗啦声
+ * - 6 帧半截拼接 3D 滚动翻面骰子 + 3 次物理弹跳落盘 + 3 级青石玉骨弹跳声 + 错峰抛物线归位
+ * - 选骰弹入动画、真实指针拖拽换位/入列/退回、源槽「✓ 已选」状态
+ * - 翻出三同/四同/五同/五行齐全：骰子逐颗亮金边弹跳 + 金币光徽与 4 颗金星拖尾飞入购买点
+ * - 逐项步进计分：3 段分色牌型灯条 + 骰子带倾角弹性跳分与点数/五行双光效 + 直燃双焰 + 炉火声
+ * - 符箓卷轴从左侧栏真实起飞翻滚进场 + 魔法阵 + 双焰合击破框大数字 + 3 档时停 + 10 妖反击
+ * - 回合末未选新骰高抛弧线飞回存骰区 (`collectKeep`) + 过关购买点逐点跳涨黑屏过幕 (`stageClearCurtain`)
+ */
+export class BattleScene extends Container {
+  private arenaEngine: PixelArenaEngine;
+  private sidebarLayer = new Container();
+  private arenaHudLayer = new Container();
+  private tableLayer = new Container();
+  private tallyLayer = new Container();
+  private motionLayer = new Container();
+  private fxLayer = new Container();
+  private dragLayer = new Container();
+  private curtainLayer = new Container();
+  private modalLayer = new Container();
+  private fxGfx = new Graphics();
+
+  // 持久动态引导图层与节点引用
+  private baguaGlowSprite: Sprite | null = null;
+  private centerHaloGfx: Graphics | null = null;
+  private holdPulseGfx: Graphics | null = null;
+  private castDiceNodes: Array<{ dieId: string; node: Container; cx: number; cy: number }> = [];
+  private holdDiceNodes: Array<{ dieId: string; node: Container; cx: number; cy: number }> = [];
+  private freshDiceNodes: Array<{ dieId: string; node: Container; cx: number; cy: number }> = [];
+  private castDropRings: Graphics[] = [];
+  private moneyValueText: Text | null = null;
+  private moneyCardCenter = { x: 80, y: 204 };
+  private charmSlotCenters: Array<{ x: number; y: number }> = [];
+  private formulaTextNode: Text | null = null;
+  private noteTextNode: Text | null = null;
+
+  // 骰盅精灵（持久复用 `cup.png`）
+  private cupSprite: Sprite;
+
+  // 3 块微型直燃像素火焰画布（零显存泄漏）
+  private chipsFlame: FlameSurface;
+  private multFlame: FlameSurface;
+  private finalFlame: FlameSurface;
+  private chipsFlameSp: Sprite;
+  private multFlameSp: Sprite;
+  private finalFlameSp: Sprite;
+  private chipsNumSp: Sprite;
+  private multNumSp: Sprite;
+  private crossSp: Sprite;
+  private chipsWrap = new Container();
+  private multWrap = new Container();
+  private chipsInner = new Container();
+  private multInner = new Container();
+  private finalWrap = new Container();
+  private tallyActive = false;
+  private tallyShake = 0;
+  private chipsGrowScale = 1;
+  private multGrowScale = 1;
+  private flameSoundLvl = 0;
+
+  // 飘字、星屑、微弹簧动画与提示条
+  private pops: PopEffect[] = [];
+  private stars: StarParticle[] = [];
+  private springs: SpringAnim[] = [];
+  private toastWrap = new Container();
+  private toastBg = new Graphics();
+  private toastTxt: Text;
+  private toastTimer = 0;
+
+  // 跨境黑屏转场（仅盖住右上战场）
+  private arenaCurtain = new Container();
+  private curtainTimer = 0;
+
+  // 顶部招式横幅 & 命中大数字
+  private castBanner = new Container();
+  private hitBanner = new Container();
+
+  // 动效期间临时隐藏的骰子 ID（由 motionLayer 接管飞行动画）
+  private hiddenDieIds = new Set<string>();
+  private inMotion = false;
+  private formulaOverride: string | null = null;
+  private noteOverride: string | null = null;
+  private lastAddedCastDieId: string | null = null;
+  private lowPoolWarned = false;
+
+  // 拖拽状态
+  private dragState: DragState | null = null;
+
+  private engine: GameEngine;
+  private textures: GameTextures;
+  private onBackHall: () => void;
+
+  private elapsed = 0;
+  private busy = false;
+  private lastCast: CastOutcome | null = null;
+  private modal: BattleModalType = null;
+  private detailsTab: DetailsTab = 'log';
+  private tutorialStep = 0;
+  private tutorialOnDone: (() => void) | null = null;
+  private inspectCharmId: number | null = null;
+  private shopInspect: ShopInspectTarget | null = null;
+  private pendingRefineIdx: number | null = null;
+  private pendingRefineN: number | null = null;
+  private pendingReplaceOfferIdx: number | null = null;
+  private relicTargets: string[] = [];
+  private relicParam: number | ElementType | undefined;
+
+  constructor(
+    engine: GameEngine,
+    textures: GameTextures,
+    callbacks: { onBackHall: () => void },
+  ) {
+    super();
+    this.engine = engine;
+    this.textures = textures;
+    this.onBackHall = callbacks.onBackHall;
+
+    // 让整个 BattleScene 接收拖拽 pointermove / pointerup
+    this.eventMode = 'static';
+    this.on('globalpointermove', (e: FederatedPointerEvent) => this.onGlobalPointerMove(e));
+    this.on('pointerup', (e: FederatedPointerEvent) => this.onGlobalPointerUp(e));
+    this.on('pointerupoutside', (e: FederatedPointerEvent) => this.onGlobalPointerUp(e));
+
+    // 1. 500×150 高精度动态像素战场
+    this.arenaEngine = new PixelArenaEngine(textures);
+    this.arenaEngine.sprite.position.set(ZONES.arena.x, ZONES.arena.y);
+    this.arenaEngine.sprite.width = ZONES.arena.w;
+    this.arenaEngine.sprite.height = ZONES.arena.h;
+
+    // 2. 真实 `cup.png` 像素骰盅（anchor 0.5, 0.65 与 v14.2 `transform-origin: 50% 65%` 1:1 对齐）
+    this.cupSprite = new Sprite(textures.cup);
+    this.cupSprite.anchor.set(0.5, 0.65);
+    this.cupSprite.width = 344;
+    this.cupSprite.height = 338;
+    this.cupSprite.visible = false;
+    this.motionLayer.addChild(this.cupSprite);
+
+    // 3. 直燃双焰算分图层（火焰画布与数字笔画按像素网格 0px 严丝合缝对齐，并共处 inner 容器同步缩放跳动）
+    this.chipsFlame = createFlameSurface(52, 36, SLAB_PAL.chips, 'right');
+    this.multFlame = createFlameSurface(52, 36, SLAB_PAL.mult, 'left');
+    this.finalFlame = createFlameSurface(74, 34, FINAL_TIERS[2].pal, 'center');
+
+    this.chipsFlameSp = new Sprite(this.chipsFlame.texture);
+    this.chipsFlameSp.scale.set(4);
+    this.chipsFlameSp.anchor.set(1, 29 / 36);
+    this.chipsFlameSp.position.set(24, 0);
+    this.chipsNumSp = new Sprite();
+    this.chipsNumSp.anchor.set(1, 0.5);
+    this.chipsInner.addChild(this.chipsFlameSp, this.chipsNumSp);
+    this.chipsWrap.addChild(this.chipsInner);
+
+    this.multFlameSp = new Sprite(this.multFlame.texture);
+    this.multFlameSp.scale.set(4);
+    this.multFlameSp.anchor.set(0, 29 / 36);
+    this.multFlameSp.position.set(-24, 0);
+    this.multNumSp = new Sprite();
+    this.multNumSp.anchor.set(0, 0.5);
+    this.multInner.addChild(this.multFlameSp, this.multNumSp);
+    this.multWrap.addChild(this.multInner);
+
+    this.crossSp = new Sprite(
+      getChunkyTexture('X', { scale: 3, outline: '#290d0c', shadow: '#471614', depth: 2, top: '#f0c880', mid: '#c76246', bot: '#852924' }),
+    );
+    this.crossSp.anchor.set(0.5);
+
+    this.finalFlameSp = new Sprite(this.finalFlame.texture);
+    this.finalFlameSp.anchor.set(0.5, 26 / 34);
+    this.finalWrap.visible = false;
+
+    const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
+    this.chipsWrap.position.set(midCx - 30, 620);
+    this.crossSp.position.set(midCx, 620);
+    this.multWrap.position.set(midCx + 30, 620);
+    // 与下方出骰区(y=458)留足 18px 净空，1:1 复刻 v14.2 破框大数字位置
+    this.finalWrap.position.set(midCx, 396);
+    this.tallyLayer.addChild(this.chipsWrap, this.crossSp, this.multWrap, this.finalWrap);
+    this.tallyLayer.visible = false;
+
+    // 4. Toast 悬浮条
+    this.toastTxt = makeText('', 18, PALETTE.goldBright, { bold: true });
+    this.toastTxt.anchor.set(0.5);
+    this.toastWrap.addChild(this.toastBg, this.toastTxt);
+    this.toastWrap.position.set(ZONES.arena.x + ZONES.arena.w * 0.5, 326);
+    this.toastWrap.visible = false;
+
+    this.fxLayer.addChild(this.fxGfx, this.castBanner, this.hitBanner, this.arenaCurtain, this.toastWrap);
+
+    this.addChild(
+      this.arenaEngine.sprite,
+      this.arenaHudLayer,
+      this.tableLayer,
+      this.sidebarLayer,
+      this.tallyLayer,
+      this.motionLayer,
+      this.fxLayer,
+      this.dragLayer,
+      this.curtainLayer,
+      this.modalLayer,
+    );
+  }
+
+  enter(): void {
+    this.lastCast = null;
+    this.busy = false;
+    this.inMotion = false;
+    this.hiddenDieIds.clear();
+    this.formulaOverride = null;
+    this.noteOverride = null;
+    this.lowPoolWarned = false;
+    this.cancelDrag();
+    this.clearMotionDice();
+    this.cupSprite.visible = false;
+    this.tallyActive = false;
+    this.tallyLayer.visible = false;
+    this.finalWrap.visible = false;
+    soundEngine.stopFireLoop(true);
+    this.castBanner.removeChildren();
+    this.hitBanner.removeChildren();
+    this.curtainLayer.removeChildren();
+    this.pendingRefineIdx = null;
+    this.pendingRefineN = null;
+    this.pendingReplaceOfferIdx = null;
+    this.shopInspect = null;
+    this.inspectCharmId = null;
+    this.syncArenaMeta();
+    const st = this.engine.currentStage();
+    soundEngine.setScene(st.sceneId);
+    if (!this.engine.run.pickedOpening) {
+      if (!hasSeenTutorial()) {
+        this.tutorialStep = 0;
+        this.tutorialOnDone = () => {
+          this.modal = 'opening';
+          this.rebuild();
+        };
+        this.modal = 'tutorial';
+      } else {
+        this.modal = 'opening';
+      }
+    } else if (this.engine.run.shop) {
+      this.modal = 'shop';
+    } else {
+      this.modal = null;
+    }
+    this.rebuild();
+  }
+
+  /** 供 ?qa= 自动视觉自检：直接切到高风险视觉态（高热双焰/黑市/40关BOSS）做像素级验收，不影响正常游玩 */
+  applyQaPreview(mode: string): void {
+    this.engine.startNewRun('xuanfu', 0);
+    this.engine.run.pickedOpening = true;
+    this.engine.run.coins = 58;
+    this.engine.run.charms = [0, 9];
+    this.engine.run.bag = 1;
+    this.engine.run.extraDice = [
+      { id: 'sp-1', el: '火', n: 6, mark: '仙', origin: '星河骰炼化' },
+      { id: 'sp-2', el: '金', n: 5, mark: '玄', origin: '乾坤骰炼化' },
+    ];
+    this.enter();
+    if (mode === 'shop') {
+      this.engine.openShop();
+      this.modal = 'shop';
+      this.rebuild();
+    } else if (mode === 'shop_pool') {
+      this.engine.openShop();
+      this.modal = 'shop_pool';
+      this.rebuild();
+    } else if (mode === 'boss') {
+      this.engine.battle = this.engine.createBattleState(39);
+      this.modal = null;
+      this.rebuild();
+    } else if (mode === 'flames') {
+      this.modal = null;
+      this.engine.seedDice();
+      this.engine.rollFresh(Date.now());
+      this.engine.battle.keep = [
+        { id: 'k1', el: '水', n: 3 },
+        { id: 'k2', el: '火', n: 2 },
+        { id: 'k3', el: '木', n: 1 },
+      ];
+      this.engine.battle.fresh = [
+        { id: 'f1', el: '火', n: 4 },
+        { id: 'f2', el: '土', n: 4 },
+        { id: 'f3', el: '水', n: 4 },
+        { id: 'f4', el: '火', n: 1 },
+        { id: 'f5', el: '金', n: 6 },
+      ];
+      this.engine.battle.selected = ['f1', 'f2', 'f3', 'k2', 'f4'];
+      this.tallyActive = true;
+      this.tallyLayer.visible = true;
+      this.rebuild();
+      // 点亮前 3 颗 numGlow + 3 颗火 elGlow，并点亮高热双焰 + 破框终伤火焰！
+      this.castDiceNodes.forEach((item, i) => {
+        const sh = item.node.getChildByLabel('shine');
+        const re = item.node.getChildByLabel('resin') as Sprite | null;
+        const el = item.node.getChildByLabel('elRing');
+        if (i < 3 && sh) { sh.visible = true; sh.alpha = 1; if (re) re.tint = 0xccc4b4; }
+        if ((i === 0 || i === 3 || i === 4) && el) el.visible = true;
+      });
+      this.chipsFlame.cols = digitProfile('156');
+      this.chipsFlame.target = 0.85;
+      this.chipsFlame.cur = 0.85;
+      this.chipsNumSp.texture = getChunkyTexture('156', { scale: 4, outline: '#2e1905', shadow: '#4d2b0b', depth: 3, top: '#fff6cf', mid: '#f2c65e', bot: '#c4852b' });
+      this.chipsFlameSp.scale.set(4);
+      this.chipsFlameSp.position.set(24, 0);
+      this.chipsInner.scale.set(1.16);
+
+      this.multFlame.cols = digitProfile('15');
+      this.multFlame.target = 0.85;
+      this.multFlame.cur = 0.85;
+      this.multNumSp.texture = getChunkyTexture('15', { scale: 4, outline: '#330a0a', shadow: '#571414', depth: 3, top: '#ffe4d4', mid: '#e66855', bot: '#b0332e' });
+      this.multFlameSp.scale.set(4);
+      this.multFlameSp.position.set(-24, 0);
+      this.multInner.scale.set(1.16);
+
+      this.showFinalDamageBanner(2340, 4);
+      this.showCastBanner(4);
+      this.buildArenaHudOnly();
+    }
+  }
+
+  /** 供外部或设置页打开 4 页新手教程 */
+  openTutorial(onDone?: () => void): void {
+    this.tutorialStep = 0;
+    this.tutorialOnDone = onDone ?? (() => {
+      this.modal = null;
+      this.rebuild();
+    });
+    this.modal = 'tutorial';
+    this.rebuild();
+  }
+
+  // ===== 精确坐标查询（统一布局与所有飞行轨迹起终点） =====
+  private castSlotRect(i: number): { x: number; y: number; cx: number; cy: number; size: number } {
+    const m = ZONES.middle;
+    const { y: cy0, size, gap } = ZONES.castOrigin;
+    const totalW = size * 5 + gap * 4;
+    const startX = m.x + (m.w - totalW) * 0.5;
+    const x = startX + i * (size + gap);
+    return { x, y: cy0, cx: x + size * 0.5, cy: cy0 + size * 0.5, size };
+  }
+
+  private holdSlotRect(i: number): { x: number; y: number; cx: number; cy: number; size: number } {
+    const m = ZONES.middle;
+    const midX = m.x + m.w * 0.5;
+    const size = 98;
+    const gap = 24;
+    const startX = midX - (size * 3 + gap * 2) * 0.5;
+    const x = startX + i * (size + gap);
+    const y = 690;
+    return { x, y, cx: x + size * 0.5, cy: y + size * 0.5, size };
+  }
+
+  private freshSlotRect(i: number): { x: number; y: number; cx: number; cy: number; size: number } {
+    const { x: cx0, y: cy0 } = ZONES.trayCenter;
+    const size = ZONES.freshSize;
+    const ringR = ZONES.freshRingR;
+    const ang = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+    const cx = cx0 + Math.cos(ang) * ringR;
+    const cy = cy0 + Math.sin(ang) * ringR;
+    return { x: cx - size * 0.5, y: cy - size * 0.5, cx, cy, size };
+  }
+
+  private cupRestPos(): { x: number; y: number } {
+    // anchor=(0.5, 0.65), height=338 => 几何中心位于 y - 338*0.15
+    return { x: ZONES.trayCenter.x, y: ZONES.trayCenter.y + 338 * 0.15 };
+  }
+
+  private clearMotionDice(): void {
+    for (let i = this.motionLayer.children.length - 1; i >= 0; i--) {
+      const ch = this.motionLayer.children[i];
+      if (ch !== this.cupSprite) {
+        this.motionLayer.removeChild(ch);
+        ch.destroy({ children: true });
+      }
+    }
+  }
+
+  private syncArenaMeta(): void {
+    const st = this.engine.currentStage();
+    this.arenaEngine.sceneId = st.sceneId;
+    this.arenaEngine.foeId = st.foeId;
+    this.arenaEngine.endless = st.endless;
+    this.arenaEngine.enemyAlive = this.engine.battle.enemyHP > 0;
+    this.arenaEngine.realmLoop = Math.floor(this.engine.battle.index / 10);
+  }
+
+  showToast(msg: string, sec = 2.0): void {
+    this.toastTxt.text = msg;
+    const tw = Math.max(220, this.toastTxt.width + 44);
+    this.toastBg.clear();
+    drawStonePanel(this.toastBg, -tw * 0.5, -22, tw, 44, { fill: 0x141d24, border: 0x768a94, alpha: 0.96, rivets: false });
+    this.toastWrap.visible = true;
+    this.toastTimer = sec;
+  }
+
+  private addSpring(node: Container, dur: number, fn: (q: number) => void, onDone?: () => void): void {
+    this.springs.push({ node, age: 0, dur, fn, onDone });
+  }
+
+  private triggerRealmCurtain(sceneName: string, stageNum: number, foeName: string): void {
+    this.arenaCurtain.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const a = ZONES.arena;
+    const g = new Graphics();
+    g.rect(a.x, a.y, a.w, a.h).fill({ color: 0x05090d, alpha: 0.96 });
+    const cx = a.x + a.w * 0.5;
+    const cy = a.y + a.h * 0.5;
+    g.rect(cx - 220, cy - 58, 440, 2).fill({ color: PALETTE.goldMid, alpha: 0.8 });
+    g.rect(cx - 220, cy + 56, 440, 2).fill({ color: PALETTE.goldMid, alpha: 0.8 });
+    this.arenaCurtain.addChild(g);
+
+    const t1 = makeText(`已过第 ${stageNum - 1} 关 · 踏入新境`, 16, PALETTE.textMuted, { bold: true });
+    t1.anchor.set(0.5);
+    t1.position.set(cx, cy - 34);
+    const t2 = makeText(sceneName, 42, PALETTE.goldBright, { bold: true, stroke: 0x2b1808 });
+    t2.anchor.set(0.5);
+    t2.position.set(cx, cy + 2);
+    const t3 = makeText(`镇境妖邪：${foeName}`, 16, PALETTE.textCream);
+    t3.anchor.set(0.5);
+    t3.position.set(cx, cy + 36);
+    this.arenaCurtain.addChild(t1, t2, t3);
+    this.arenaCurtain.alpha = 1;
+    this.curtainTimer = 1.65;
+  }
+
+  private spawnStars(x: number, y: number, col: number, count = 12): void {
+    for (let i = 0; i < count; i++) {
+      const a = (Math.PI * 2 * (i + Math.random() * 0.45)) / count;
+      const sp = 95 + Math.random() * 140;
+      this.stars.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 24,
+        col,
+        size: 3 + Math.random() * 3,
+        age: 0,
+        life: 0.32 + Math.random() * 0.22,
+      });
+    }
+  }
+
+  private spawnPop(node: Container, x: number, y: number, life = 0.58, vy = -48, startScale = 1.24): void {
+    node.position.set(x, y);
+    node.scale.set(startScale);
+    this.fxLayer.addChild(node);
+    this.pops.push({ node, vy, age: 0, life, startScale });
+  }
+
+  update(dtSec: number): void {
+    const dt = Math.min(0.05, dtSec);
+    this.elapsed += dt;
+    const now = performance.now();
+
+    // 全屏弹窗遮挡时暂停战场渲染省电（与 v14.2 一致）
+    if (!this.modal || this.modal === 'opening') {
+      this.arenaEngine.render(now);
+    }
+
+    // 阶段高亮引导呼吸
+    const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 3.4);
+    const b = this.engine.battle;
+    if (this.baguaGlowSprite) {
+      this.baguaGlowSprite.alpha = !this.busy && b.phase === 'ready' ? 0.22 + pulse * 0.72 : 0;
+    }
+    if (this.centerHaloGfx) {
+      this.centerHaloGfx.alpha = !this.busy && (b.phase === 'seed' || b.phase === 'ready') ? 0.2 + pulse * 0.65 : 0;
+    }
+    if (this.holdPulseGfx) {
+      this.holdPulseGfx.alpha = !this.busy && b.phase === 'seed' ? 0.25 + pulse * 0.75 : 0;
+    }
+
+    // 直燃双焰动画 & 三级递进震颤
+    if (this.tallyActive || this.finalWrap.visible) {
+      stepFlameSurface(this.chipsFlame, this.elapsed, dt, false);
+      stepFlameSurface(this.multFlame, this.elapsed, dt, false);
+      stepFlameSurface(this.finalFlame, this.elapsed, dt, true);
+
+      const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
+      if (this.tallyShake > 0) {
+        const amp = this.tallyShake === 3 ? 2.6 : this.tallyShake === 2 ? 1.5 : 0.85;
+        const jx = (Math.random() - 0.5) * 2 * amp;
+        const jy = (Math.random() - 0.5) * 2 * amp;
+        this.chipsWrap.position.set(midCx - 30 + jx, 620 + jy);
+        this.multWrap.position.set(midCx + 30 - jx, 620 - jy);
+      } else if (!this.busy) {
+        this.chipsWrap.position.set(midCx - 30, 620);
+        this.multWrap.position.set(midCx + 30, 620);
+      }
+    }
+
+    // 点亮中的 numGlow 骰面呼吸闪烁
+    if (this.tallyActive) {
+      const litPulse = 0.68 + 0.32 * (0.5 + 0.5 * Math.sin(this.elapsed * 16));
+      for (const item of this.castDiceNodes) {
+        const sh = item.node.getChildByLabel('shine');
+        if (sh && sh.visible && sh.alpha > 0.05) sh.alpha = litPulse;
+      }
+    }
+
+    // 微弹簧动画队列（选骰入槽、卡片弹跳等）
+    for (let i = this.springs.length - 1; i >= 0; i--) {
+      const sp = this.springs[i];
+      sp.age += dt;
+      if (sp.node.destroyed) {
+        this.springs.splice(i, 1);
+        continue;
+      }
+      const q = clamp01(sp.age / sp.dur);
+      sp.fn(q);
+      if (q >= 1) {
+        sp.onDone?.();
+        this.springs.splice(i, 1);
+      }
+    }
+
+    // 星屑粒子更新
+    this.fxGfx.clear();
+    for (let i = this.stars.length - 1; i >= 0; i--) {
+      const s = this.stars[i];
+      s.age += dt;
+      if (s.age >= s.life) {
+        this.stars.splice(i, 1);
+        continue;
+      }
+      s.vy += 220 * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      const a = 1 - s.age / s.life;
+      this.fxGfx.rect(s.x - s.size * 0.5, s.y - s.size * 0.5, s.size, s.size).fill({ color: s.col, alpha: a });
+    }
+
+    // 浮动数字更新
+    for (let i = this.pops.length - 1; i >= 0; i--) {
+      const p = this.pops[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.node.destroy({ children: true });
+        this.pops.splice(i, 1);
+        continue;
+      }
+      const q = p.age / p.life;
+      p.node.y += p.vy * dt * (1 - q * 0.55);
+      const sc = q < 0.22 ? lerp(p.startScale * 0.55, p.startScale, q / 0.22) : q < 0.6 ? lerp(p.startScale, 1.0, (q - 0.22) / 0.38) : 1.0;
+      p.node.scale.set(sc);
+      p.node.alpha = q > 0.65 ? Math.max(0, 1 - (q - 0.65) / 0.35) : 1;
+    }
+
+    // 跨境黑屏淡出
+    if (this.curtainTimer > 0) {
+      this.curtainTimer -= dt;
+      if (this.curtainTimer <= 0) {
+        this.arenaCurtain.removeChildren().forEach((c) => c.destroy({ children: true }));
+      } else if (this.curtainTimer < 0.45) {
+        this.arenaCurtain.alpha = this.curtainTimer / 0.45;
+      }
+    }
+
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.toastWrap.visible = false;
+    }
+  }
+
+  rebuild(): void {
+    this.syncArenaMeta();
+    this.sidebarLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.arenaHudLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.tableLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.modalLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.baguaGlowSprite = null;
+    this.centerHaloGfx = null;
+    this.holdPulseGfx = null;
+    this.castDiceNodes = [];
+    this.holdDiceNodes = [];
+    this.freshDiceNodes = [];
+    this.castDropRings = [];
+    this.charmSlotCenters = [];
+    this.moneyValueText = null;
+    this.formulaTextNode = null;
+    this.noteTextNode = null;
+
+    this.buildSidebar();
+    this.buildArenaHud();
+    this.buildTable();
+
+    if (this.modal) {
+      renderBattleModal(this.modalLayer, this.modal, {
+        engine: this.engine,
+        textures: this.textures,
+        lastCast: this.lastCast,
+        detailsTab: this.detailsTab,
+        tutorialStep: this.tutorialStep,
+        inspectCharmId: this.inspectCharmId,
+        shopInspect: this.shopInspect,
+        pendingRefineIdx: this.pendingRefineIdx,
+        pendingRefineN: this.pendingRefineN,
+        pendingReplaceOfferIdx: this.pendingReplaceOfferIdx,
+        relicTargets: this.relicTargets,
+        relicParam: this.relicParam,
+        setModal: (m) => { this.modal = m; },
+        setDetailsTab: (tab) => { this.detailsTab = tab; },
+        setTutorialStep: (step) => { this.tutorialStep = step; },
+        onTutorialDone: () => {
+          markTutorialSeen();
+          const cb = this.tutorialOnDone;
+          this.tutorialOnDone = null;
+          if (cb) cb();
+          else { this.modal = null; this.rebuild(); }
+        },
+        setInspectCharmId: (id) => { this.inspectCharmId = id; },
+        setShopInspect: (t) => { this.shopInspect = t; },
+        setPendingRefineIdx: (idx) => { this.pendingRefineIdx = idx; },
+        setPendingRefineN: (n) => { this.pendingRefineN = n; },
+        setPendingReplaceOfferIdx: (idx) => { this.pendingReplaceOfferIdx = idx; },
+        setRelicTargets: (ids) => { this.relicTargets = ids; },
+        setRelicParam: (p) => { this.relicParam = p; },
+        showToast: (msg, sec) => this.showToast(msg, sec),
+        rebuild: () => this.rebuild(),
+        onAdvanceStage: () => this.advanceStageWithCurtain(),
+        onConfirmWash: () => { void this.performWashAnimated(); },
+        onBackHall: () => this.onBackHall(),
+      });
+    }
+  }
+
+  private setFormulaAndNote(formula?: string | null, note?: string | null): void {
+    if (formula !== undefined) {
+      this.formulaOverride = formula;
+      if (this.formulaTextNode && formula !== null) this.formulaTextNode.text = formula;
+    }
+    if (note !== undefined) {
+      this.noteOverride = note;
+      if (this.noteTextNode && note !== null) this.noteTextNode.text = note;
+    }
+  }
+
+  private advanceStageWithCurtain(): void {
+    const prevScene = this.engine.currentStage().sceneId;
+    this.engine.advanceToNextStage();
+    const nxt = this.engine.currentStage();
+    this.modal = null;
+    this.lastCast = null;
+    this.lowPoolWarned = false;
+    soundEngine.setScene(nxt.sceneId);
+    if (nxt.sceneId !== prevScene) {
+      this.triggerRealmCurtain(nxt.sceneName, nxt.stageNum, nxt.name);
+    }
+    this.rebuild();
+  }
+
+  /** 1:1 复刻 v14.2 左侧玄铁全能行囊栏（含原版像素图标 `menu.png` / `guide.png` / `emptyGem`） */
+  private buildSidebar(): void {
+    const sb = ZONES.sidebar;
+    const run = this.engine.run;
+    const b = this.engine.battle;
+    const st = this.engine.currentStage();
+    const ch = getCharacter(run.characterId);
+    const diff = getDifficulty(run.realm);
+
+    const bg = new Graphics();
+    bg.rect(sb.x, sb.y, sb.w, sb.h).fill({ color: 0x151e25 });
+    for (let i = 0; i < 42; i++) {
+      bg.rect((i * 53) % (sb.w - 8), (i * 71) % (sb.h - 8), 5, 2).fill({ color: i % 2 ? 0xffffff : 0x000000, alpha: 0.04 });
+    }
+    bg.moveTo(sb.w - 2, 0).lineTo(sb.w - 2, sb.h).stroke({ color: PALETTE.ironEdge, width: 3 });
+    bg.moveTo(sb.w, 0).lineTo(sb.w, sb.h).stroke({ color: 0x070b0e, width: 2 });
+    this.sidebarLayer.addChild(bg);
+
+    const px = 14;
+    const pw = sb.w - 28;
+    let y = 14;
+
+    // 1. 关卡牌
+    const stageH = 142;
+    const stG = new Graphics();
+    drawStonePanel(stG, px, y, pw, stageH, { fill: 0x18232b, border: PALETTE.ironEdge });
+    this.sidebarLayer.addChild(stG);
+
+    const mark = new Sprite(this.textures.bagua.taijiSeal);
+    mark.scale.set(1.42);
+    mark.position.set(px + 12, y + 14);
+    this.sidebarLayer.addChild(mark);
+
+    const l1 = makeText(`${st.endless ? '无尽 ' : ''}第 ${st.stageNum} 局 · 第 ${b.used + 1} 回合`, 15.5, PALETTE.goldBright, { bold: true });
+    l1.position.set(px + 78, y + 16);
+    const l2 = makeText(`${st.sceneName}（${diff.name}）`, 14, st.endless ? PALETTE.violet : 0xd6eee5, { bold: true });
+    l2.position.set(px + 78, y + 42);
+    const l3 = makeText(`${ch.name} · 运+${effectiveLuck(run)} 抗${Math.round(effectiveResist(run) * 100)}%`, 12.5, PALETTE.textMuted);
+    l3.position.set(px + 78, y + 66);
+    this.sidebarLayer.addChild(l1, l2, l3);
+
+    // 6 关一幕钻石进度条
+    const stepsY = y + 96;
+    const stepLine = new Graphics();
+    stepLine.rect(px + 22, stepsY + 5, pw - 44, 3).fill({ color: 0x485a63 });
+    const posInChap = st.finalBoss ? 5 : (st.stageNum - 1) % 6;
+    for (let i = 0; i < 6; i++) {
+      const sx = px + 22 + ((pw - 44) * i) / 5;
+      const done = i < posInChap;
+      const now = i === posInChap;
+      const fill = now ? 0xe8be5a : done ? 0x4ec99c : 0x151f26;
+      const bd = now ? 0xffe49e : done ? 0x1f614c : (i === 5 ? PALETTE.crimson : 0x61747d);
+      stepLine.rect(sx - 6, stepsY, 12, 12).fill({ color: fill });
+      stepLine.rect(sx - 6, stepsY, 12, 12).stroke({ color: bd, width: 2 });
+    }
+    this.sidebarLayer.addChild(stepLine);
+
+    const nextBoss = upcomingBossStageNum(st.stageNum);
+    const bossPrev = nextBoss ? stageAt(nextBoss - 1, run.realm) : null;
+    const bTag = bossPrev?.affixes.length
+      ? `${nextBoss}关BOSS：${bossPrev.affixes.map((a) => a.shortTag).join('·')}`
+      : st.endless
+        ? '无尽试炼 · 60关天劫壁垒'
+        : '40 关终极鬼王在望';
+    const bossLine = makeText(bTag, 12, nextBoss === st.stageNum ? PALETTE.crimson : PALETTE.amber, { bold: true });
+    bossLine.anchor.set(0.5, 0);
+    bossLine.position.set(px + pw * 0.5, y + 118);
+    this.sidebarLayer.addChild(bossLine);
+    y += stageH + 10;
+
+    // 2. 2×2 玄铁铆钉数值卡
+    const sw = (pw - 8) * 0.5;
+    const sh = 74;
+    const cards: Array<[string, string, number, boolean]> = [
+      ['购买点', String(run.coins), PALETTE.goldBright, true],
+      ['剩余出手', `${fmtHp(b.hpHalf)} / ${fmtHp(b.maxHpHalf)}`, PALETTE.jade, false],
+      ['骰池剩余', `${b.pool.length} / ${runPool(run).length}`, PALETTE.textCream, false],
+      ['累计伤害', String(b.damage), PALETTE.amber, false],
+    ];
+    cards.forEach(([k, v, col, isCoin], i) => {
+      const cx = px + (i % 2) * (sw + 8);
+      const cy = y + Math.floor(i / 2) * (sh + 8);
+      const sg = new Graphics();
+      drawStonePanel(sg, cx, cy, sw, sh, { fill: 0x172027, border: isCoin ? 0x7a8a90 : 0x5d7079 });
+      this.sidebarLayer.addChild(sg);
+
+      const kt = makeText(k, 14, isCoin ? 0xf5dfa8 : 0xcad6da);
+      kt.anchor.set(0.5, 0);
+      kt.position.set(cx + sw * 0.5 + (isCoin ? 9 : 0), cy + 12);
+      this.sidebarLayer.addChild(kt);
+      if (isCoin) {
+        const cSp = new Sprite(this.textures.bagua.coin);
+        cSp.scale.set(0.84);
+        cSp.position.set(kt.x - kt.width * 0.5 - 20, cy + 12);
+        this.sidebarLayer.addChild(cSp);
+        this.moneyCardCenter = { x: cx + sw * 0.5, y: cy + 48 };
+      }
+
+      const vt = makeText(v, 22, col, { bold: true });
+      vt.anchor.set(0.5);
+      vt.position.set(cx + sw * 0.5, cy + 50);
+      if (isCoin) this.moneyValueText = vt;
+      this.sidebarLayer.addChild(vt);
+    });
+    y += sh * 2 + 18;
+
+    // 3. 统一行囊收纳框（符箓 3 槽 + 法器 1 槽 + 距黑市条）
+    const toolH = 50;
+    const gearH = sb.h - y - toolH - 24;
+    const gg = new Graphics();
+    drawStonePanel(gg, px, y, pw, gearH, { fill: 0x151e25, border: 0x61747d });
+    this.sidebarLayer.addChild(gg);
+
+    const fHead = makeText('符箓', 17, 0xe6d6ae, { bold: true });
+    fHead.position.set(px + 12, y + 12);
+    const fCnt = makeText(`${run.charms.length} / 3`, 14, 0x91a4ad);
+    fCnt.anchor.set(1, 0);
+    fCnt.position.set(px + pw - 12, y + 15);
+    const fLine = new Graphics();
+    fLine.rect(px + 54, y + 23, pw - 108, 2).fill({ color: 0x3a4b54 });
+    this.sidebarLayer.addChild(fHead, fCnt, fLine);
+
+    const cSlotW = (pw - 36) / 3;
+    const cSlotH = 128;
+    for (let i = 0; i < 3; i++) {
+      const cid = run.charms[i];
+      const sx = px + 12 + i * (cSlotW + 6);
+      const sy = y + 40;
+      this.charmSlotCenters.push({ x: sx + cSlotW * 0.5, y: sy + 51 });
+      const sealed = b.sealedCharmIndex === i;
+      const slot = new Container();
+      slot.position.set(sx, sy);
+
+      const cg = new Graphics();
+      drawStonePanel(cg, 0, 0, cSlotW, 102, {
+        fill: cid !== undefined ? (sealed ? 0x2a1822 : 0x162129) : 0x11191f,
+        border: sealed ? PALETTE.crimson : cid !== undefined ? PALETTE.goldMid : 0x45565f,
+        rivets: false,
+      });
+      if (cid === undefined) {
+        cg.rect(cSlotW * 0.5 - 3, 44, 6, 14).fill({ color: 0x34444d });
+        cg.rect(cSlotW * 0.5 - 3, 39, 6, 4).fill({ color: 0x786a4c });
+        cg.rect(cSlotW * 0.5 - 3, 59, 6, 4).fill({ color: 0x786a4c });
+      }
+      slot.addChild(cg);
+
+      if (cid !== undefined) {
+        const def = CHARMS[cid];
+        const sp = new Sprite(this.textures.charms[cid]);
+        sp.anchor.set(0.5);
+        sp.scale.set(1.42);
+        sp.position.set(cSlotW * 0.5, 51);
+        sp.alpha = sealed ? 0.35 : 1;
+        slot.addChild(sp);
+
+        const lv = run.charmMeta[cid]?.level || 0;
+        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2) + (lv ? `+${lv}` : ''), 14, sealed ? PALETTE.crimson : 0xf5e1b5, { bold: true });
+        nm.anchor.set(0.5, 0);
+        nm.position.set(cSlotW * 0.5, 106);
+        slot.addChild(nm);
+
+        if (!this.busy) {
+          slot.eventMode = 'static';
+          slot.cursor = 'pointer';
+          slot.on('pointerover', () => { sp.y = 47; });
+          slot.on('pointerout', () => { sp.y = 51; });
+          slot.on('pointerup', () => {
+            soundEngine.tick(1);
+            this.inspectCharmId = cid;
+            this.modal = 'charm_info';
+            this.rebuild();
+          });
+        }
+      }
+      this.sidebarLayer.addChild(slot);
+    }
+
+    // 道具骰槽（含原版 `emptyGem` 像素图标）
+    const rHeadY = y + 40 + cSlotH + 8;
+    const rHead = makeText('道具骰', 17, 0xe6d6ae, { bold: true });
+    rHead.position.set(px + 12, rHeadY);
+    const rCnt = makeText(run.bag !== null ? '1 / 1' : '0 / 1', 14, 0x91a4ad);
+    rCnt.anchor.set(1, 0);
+    rCnt.position.set(px + pw - 12, rHeadY + 3);
+    const rLine = new Graphics();
+    rLine.rect(px + 72, rHeadY + 11, pw - 126, 2).fill({ color: 0x3a4b54 });
+    this.sidebarLayer.addChild(rHead, rCnt, rLine);
+
+    const bagY = rHeadY + 28;
+    const bagH = 74;
+    const bagBox = new Container();
+    bagBox.position.set(px + 12, bagY);
+    const bgG = new Graphics();
+    drawStonePanel(bgG, 0, 0, pw - 24, bagH, {
+      fill: 0x131c22,
+      border: run.bag !== null && !b.bagUsed ? PALETTE.jade : 0x576a73,
+    });
+    bagBox.addChild(bgG);
+
+    if (run.bag !== null) {
+      const rel = RELICS[run.bag];
+      const sp = new Sprite(this.textures.relics[rel.id]);
+      sp.anchor.set(0.5);
+      sp.scale.set(1.45);
+      sp.position.set(36, bagH * 0.5);
+      if (b.bagUsed) sp.alpha = 0.55;
+      bagBox.addChild(sp);
+
+      const rt1 = makeText(rel.name, 16, PALETTE.goldBright, { bold: true });
+      rt1.position.set(68, 14);
+      const rt2 = makeText(b.bagUsed ? '本局已施法' : '点击详情 / 施法', 13, b.bagUsed ? PALETTE.textMuted : PALETTE.jade);
+      rt2.position.set(68, 40);
+      bagBox.addChild(rt1, rt2);
+
+      if (!this.busy) {
+        bagBox.eventMode = 'static';
+        bagBox.cursor = 'pointer';
+        bagBox.on('pointerup', () => {
+          soundEngine.tick(1);
+          this.modal = 'bag_info';
+          this.rebuild();
+        });
+      }
+    } else {
+      const egSp = new Sprite(this.textures.bagua.emptyGem);
+      egSp.anchor.set(0.5);
+      egSp.scale.set(1.15);
+      egSp.position.set(36, bagH * 0.5);
+      bagBox.addChild(egSp);
+      const rt1 = makeText('空置', 16, 0xcad6da, { bold: true });
+      rt1.position.set(68, 14);
+      const rt2 = makeText('黑市装备法器', 13, 0x8ea3ab);
+      rt2.position.set(68, 40);
+      bagBox.addChild(rt1, rt2);
+      if (!this.busy) {
+        bagBox.eventMode = 'static';
+        bagBox.cursor = 'pointer';
+        bagBox.on('pointerup', () => {
+          soundEngine.tick(1);
+          this.detailsTab = 'items';
+          this.modal = 'details';
+          this.rebuild();
+        });
+      }
+    }
+    this.sidebarLayer.addChild(bagBox);
+
+    // 距黑市条（第 40 关终极鬼王改为终战高亮提示）
+    const shopRem = 3 - (b.index % 3);
+    const isFinal = st.finalBoss;
+    const soon = shopRem === 1 && !isFinal;
+    const untilY = y + gearH - 54;
+    const ug = new Graphics();
+    drawStonePanel(ug, px + 12, untilY, pw - 24, 42, {
+      fill: isFinal ? 0x2c1418 : soon ? 0x2b2014 : 0x19232b,
+      border: isFinal ? PALETTE.crimson : soon ? 0xd4a04a : 0x60737c,
+      rivets: false,
+    });
+    this.sidebarLayer.addChild(ug);
+    const ut = makeText(
+      isFinal ? '终极鬼王 · 问道终战' : soon ? '本局后开放黑市' : `距黑市 ${shopRem} 局`,
+      15.5,
+      isFinal ? 0xffc6a8 : soon ? 0xfff0be : 0xe4ecf0,
+      { bold: true },
+    );
+    ut.anchor.set(0.5);
+    ut.position.set(px + pw * 0.5, untilY + 21);
+    this.sidebarLayer.addChild(ut);
+
+    // 4. 左下双工具钮（挂载原版 `assets/ui/menu.png` 与 `assets/ui/guide.png` 像素图标！）
+    const toolY = sb.h - toolH - 12;
+    const tw = (pw - 8) * 0.5;
+    const detailBtn = createButton({
+      w: tw,
+      h: toolH,
+      label: '对局详情',
+      icon: this.textures.ui.menu,
+      iconSize: 19,
+      fontSize: 15,
+      disabled: this.busy,
+      onClick: () => {
+        soundEngine.tick(1);
+        this.detailsTab = 'log';
+        this.modal = 'details';
+        this.rebuild();
+      },
+    });
+    detailBtn.position.set(px, toolY);
+
+    const guideBtn = createButton({
+      w: tw,
+      h: toolH,
+      label: '牌型规则',
+      icon: this.textures.ui.guide,
+      iconSize: 19,
+      fontSize: 15,
+      disabled: this.busy,
+      onClick: () => {
+        soundEngine.tick(1);
+        this.detailsTab = 'table';
+        this.modal = 'details';
+        this.rebuild();
+      },
+    });
+    guideBtn.position.set(px + tw + 8, toolY);
+    this.sidebarLayer.addChild(detailBtn, guideBtn);
+  }
+
+  /** 1:1 复刻 v14.2 顶部战场贴顶玄铁血条 + 右上像素齿轮设置钮 */
+  private buildArenaHud(): void {
+    const a = ZONES.arena;
+    const b = this.engine.battle;
+    const st = this.engine.currentStage();
+    const ch = getCharacter(this.engine.run.characterId);
+
+    const hG = new Graphics();
+    drawStonePanel(hG, a.x + 28, a.y + 14, 290, 58, { fill: 0x121b21, border: 0x697c85, alpha: 0.92 });
+    drawHalfHpBars(hG, a.x + 42, a.y + 46, 262, 14, b.hpHalf, b.maxHpHalf, 0x42ca9b);
+    this.arenaHudLayer.addChild(hG);
+
+    const hName = makeText(ch.name, 19, 0xfff0c9, { bold: true });
+    hName.position.set(a.x + 42, a.y + 19);
+    const hVal = makeText(`${fmtHp(b.hpHalf)} / ${fmtHp(b.maxHpHalf)}`, 18, PALETTE.goldBright, { bold: true });
+    hVal.anchor.set(1, 0);
+    hVal.position.set(a.x + 304, a.y + 20);
+    this.arenaHudLayer.addChild(hName, hVal);
+
+    const eW = 346;
+    const eX = a.x + a.w - eW - 76;
+    const eG = new Graphics();
+    drawStonePanel(eG, eX, a.y + 14, eW, 58, {
+      fill: 0x121b21,
+      border: st.boss ? PALETTE.crimson : 0x697c85,
+      alpha: 0.92,
+    });
+    const ratio = Math.max(0, Math.min(1, b.enemyHP / Math.max(1, b.enemyMaxHP)));
+    eG.rect(eX + 14, a.y + 46, eW - 28, 14).fill({ color: 0x202c34 });
+    eG.rect(eX + 14, a.y + 46, eW - 28, 14).stroke({ color: 0x050a0e, width: 2 });
+    if (ratio > 0) {
+      eG.rect(eX + 15, a.y + 47, (eW - 30) * ratio, 12).fill({ color: 0xdc4941 });
+      eG.rect(eX + 15, a.y + 47, (eW - 30) * ratio, 3).fill({ color: 0xffae69 });
+      eG.rect(eX + 15, a.y + 56, (eW - 30) * ratio, 3).fill({ color: 0x8a2630 });
+    }
+    this.arenaHudLayer.addChild(eG);
+
+    const eName = makeText(st.finalBoss ? `${st.name}·终极鬼王` : st.boss ? `${st.name}·BOSS` : st.name, 19, st.boss ? 0xffae78 : 0xfff0c9, { bold: true });
+    eName.position.set(eX + 14, a.y + 19);
+    const eVal = makeText(`${b.enemyHP} / ${b.enemyMaxHP}`, 18, PALETTE.goldBright, { bold: true });
+    eVal.anchor.set(1, 0);
+    eVal.position.set(eX + eW - 14, a.y + 20);
+    this.arenaHudLayer.addChild(eName, eVal);
+
+    if (st.affixes.length && this.castBanner.children.length === 0) {
+      const chip = st.affixes.map((af) => (af.suppressedEl ? `${af.name}(克${af.suppressedEl})` : af.name)).join(' · ');
+      const cx = a.x + a.w * 0.5;
+      const tg = makeText(`⚠ ${chip}`, 15, 0xffd185, { bold: true, stroke: 0x091015 });
+      tg.anchor.set(0.5);
+      const pw = Math.max(132, tg.width + 28);
+      const pill = new Graphics();
+      drawStonePanel(pill, cx - pw * 0.5, a.y + 18, pw, 30, {
+        fill: 0x1a0e14,
+        border: 0xc25442,
+        alpha: 0.92,
+        rivets: false,
+      });
+      tg.position.set(cx, a.y + 33);
+      this.arenaHudLayer.addChild(pill, tg);
+    }
+
+    const gearBtn = new Container();
+    gearBtn.position.set(a.x + a.w - 60, a.y + 14);
+    const gg = new Graphics();
+    drawStonePanel(gg, 0, 0, 46, 46, { fill: 0x1b262e, border: 0x6b7e87 });
+    gearBtn.addChild(gg);
+    const gSp = new Sprite(this.textures.bagua.gear);
+    gSp.anchor.set(0.5);
+    gSp.scale.set(0.85);
+    gSp.position.set(23, 23);
+    gearBtn.addChild(gSp);
+    if (!this.busy) {
+      gearBtn.eventMode = 'static';
+      gearBtn.cursor = 'pointer';
+      gearBtn.on('pointerup', () => {
+        soundEngine.tick(1);
+        this.modal = 'settings';
+        this.rebuild();
+      });
+    }
+    this.arenaHudLayer.addChild(gearBtn);
+  }
+
+  /** 1:1 复刻 v14.2 宽敞玄铁青灰石板操作台 + 139×139 八卦石盘与锻金圆钮 */
+  private buildTable(): void {
+    const t = ZONES.table;
+    const m = ZONES.middle;
+    const b = this.engine.battle;
+    const run = this.engine.run;
+
+    const bg = new Graphics();
+    bg.rect(t.x, t.y, t.w, t.h).fill({ color: 0x19232a });
+    for (let i = 0; i < 65; i++) {
+      bg.rect(t.x + ((i * 89) % (t.w - 10)), t.y + ((i * 47) % (t.h - 10)), 6, 2).fill({ color: i % 2 ? 0xffffff : 0x000000, alpha: 0.035 });
+    }
+    bg.moveTo(t.x, t.y).lineTo(t.x + t.w, t.y).stroke({ color: 0x6e828c, width: 3 });
+    bg.rect(t.x, t.y + 3, t.w, 4).fill({ color: 0x0c1216 });
+    bg.rect(t.x, t.y + 7, t.w, 2).fill({ color: 0x3f5059 });
+    this.tableLayer.addChild(bg);
+
+    // 1. 出骰区顶部标题栏
+    if (!this.tallyActive) {
+      const cTitle = makeText('出骰区', 24, 0xf0ddb0, { bold: true });
+      cTitle.position.set(m.x + 34, t.y + 20);
+      const cCnt = makeText(`${b.selected.length} / 5`, 20, PALETTE.textMuted, { bold: true });
+      cCnt.position.set(m.x + 124, t.y + 24);
+      this.tableLayer.addChild(cTitle, cCnt);
+
+      const sTag = makeText(this.lastCast ? '上次伤害' : '本次伤害', 18, 0xb6c4c9);
+      sTag.anchor.set(1, 0);
+      sTag.position.set(m.x + m.w - 134, t.y + 26);
+      const sVal = makeText(this.lastCast ? String(this.lastCast.score.total) : '—', 32, PALETTE.goldBright, { bold: true });
+      sVal.anchor.set(1, 0);
+      sVal.position.set(m.x + m.w - 34, t.y + 15);
+      this.tableLayer.addChild(sTag, sVal);
+    }
+
+    // 2. 5 个 112×112 玄铁出骰槽
+    const selectedList = this.engine.selectedDice();
+    for (let i = 0; i < 5; i++) {
+      const slot = this.castSlotRect(i);
+      const die = selectedList[i];
+      if (die) {
+        const node = this.createDieNode(die, slot.size, true, i, false);
+        node.position.set(slot.cx, slot.cy);
+        this.tableLayer.addChild(node);
+        this.castDiceNodes.push({ dieId: die.id, node, cx: slot.cx, cy: slot.cy });
+        // 新选入骰子播放 v14.2 150ms 弹性飞入落槽动画
+        if (this.lastAddedCastDieId === die.id) {
+          this.lastAddedCastDieId = null;
+          node.alpha = 0.25;
+          node.y = slot.cy + 16;
+          node.scale.set(0.78);
+          this.addSpring(node, 0.15, (q) => {
+            const e = easeOutQuad(q);
+            node.alpha = lerp(0.25, 1, e);
+            node.y = slot.cy + 16 * (1 - e);
+            node.scale.set(lerp(0.78, 1, e));
+          });
+        }
+      } else {
+        const eg = new Graphics();
+        drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
+        eg.rect(slot.x + 7, slot.y + 7, 14, 3).fill({ color: 0x9c8356 });
+        eg.rect(slot.x + 7, slot.y + 7, 3, 14).fill({ color: 0x9c8356 });
+        eg.rect(slot.x + slot.size - 21, slot.y + slot.size - 10, 14, 3).fill({ color: 0x9c8356 });
+        eg.rect(slot.x + slot.size - 10, slot.y + slot.size - 21, 3, 14).fill({ color: 0x9c8356 });
+        eg.rect(slot.cx - 6, slot.cy - 6, 12, 12).fill({ color: 0x6e6045 });
+        eg.rect(slot.cx - 3, slot.cy - 3, 6, 6).fill({ color: 0xa89062 });
+        this.tableLayer.addChild(eg);
+      }
+
+      // 拖拽悬停金框高亮
+      const dropRing = new Graphics();
+      dropRing.rect(slot.x - 3, slot.y - 3, slot.size + 6, slot.size + 6).stroke({ color: 0xfff3b4, width: 3 });
+      dropRing.visible = false;
+      this.castDropRings.push(dropRing);
+      this.tableLayer.addChild(dropRing);
+    }
+
+    // 中央公式/状态提示行
+    if (!this.tallyActive) {
+      const tip =
+        this.formulaOverride !== null
+          ? this.formulaOverride
+          : b.lastEvents.length > 0
+            ? b.lastEvents[0]
+            : b.phase === 'seed'
+              ? '先投出 3 颗存骰，再摇 5 颗新骰'
+              : b.phase === 'ready'
+                ? '存骰已就位，点击右侧摇骰'
+                : '点选或拖入骰子，满 5 颗自动出手';
+      const fTxt = makeText(tip, 19, b.lastEvents.length && this.formulaOverride === null ? PALETTE.goldBright : 0xcad4d6, {
+        bold: Boolean(b.lastEvents.length && this.formulaOverride === null),
+      });
+      fTxt.anchor.set(0.5);
+      fTxt.position.set(m.x + m.w * 0.5, 610);
+      this.formulaTextNode = fTxt;
+      this.tableLayer.addChild(fTxt);
+    }
+
+    // 3. 存骰区 + 右侧「全部重洗 [coin] 2」按钮
+    const rLine = new Graphics();
+    rLine.moveTo(m.x + 34, 662).lineTo(m.x + m.w - 34, 662).stroke({ color: 0x485a63, width: 2 });
+    const midX = m.x + m.w * 0.5;
+    rLine.rect(midX - 5, 657, 10, 10).fill({ color: 0xb8975c });
+    this.tableLayer.addChild(rLine);
+
+    const visibleKept = b.keep.filter((d) => !this.hiddenDieIds.has(d.id) && !b.selected.includes(d.id)).length;
+    const hTitle = makeText('存骰区', 24, b.phase === 'seed' ? 0xffe9a8 : 0xf0ddb0, { bold: true });
+    hTitle.position.set(m.x + 36, 706);
+    const hCnt = makeText(`${visibleKept} / 3`, 19, PALETTE.textMuted, { bold: true });
+    hCnt.position.set(m.x + 38, 742);
+    this.tableLayer.addChild(hTitle, hCnt);
+
+    this.holdPulseGfx = new Graphics();
+    for (let i = 0; i < 3; i++) {
+      const slot = this.holdSlotRect(i);
+      const die = b.keep[i];
+      const showDie = die && !this.hiddenDieIds.has(die.id);
+      if (showDie) {
+        const isPicked = b.selected.includes(die.id);
+        const vis = this.engine.visibleDie(die);
+        const node = this.createDieNode(vis, slot.size, false, -1, isPicked);
+        node.position.set(slot.cx, slot.cy);
+        this.tableLayer.addChild(node);
+        this.holdDiceNodes.push({ dieId: die.id, node, cx: slot.cx, cy: slot.cy });
+      } else {
+        const eg = new Graphics();
+        drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
+        eg.rect(slot.cx - 5, slot.cy - 5, 10, 10).fill({ color: 0x6e6045 });
+        this.tableLayer.addChild(eg);
+        this.holdPulseGfx.rect(slot.x - 2, slot.y - 2, slot.size + 4, slot.size + 4).stroke({ color: 0xf2cb6d, width: 3 });
+      }
+    }
+    this.holdPulseGfx.alpha = 0;
+    this.tableLayer.addChild(this.holdPulseGfx);
+
+    // 存骰区右侧：原版「全部重洗 [coin] 2」按钮（带像素铜钱图标！）
+    if (!this.busy && !this.tallyActive && (b.phase === 'choose' || (b.phase === 'ready' && b.used > 0))) {
+      const washBtn = createButton({
+        w: 152,
+        h: 48,
+        label: '全部重洗 2',
+        icon: this.textures.bagua.coin,
+        iconSize: 18,
+        disabled: run.coins < 2,
+        fontSize: 16,
+        onClick: () => {
+          soundEngine.unlock();
+          soundEngine.tick(1);
+          this.modal = 'wash_confirm';
+          this.rebuild();
+        },
+      });
+      washBtn.position.set(m.x + m.w - 184, 715);
+      this.tableLayer.addChild(washBtn);
+    }
+
+    // 4. 右侧 139×139 玄铁五行八卦石盘 + 5 颗新骰 + 57×57 锻金圆钮
+    this.buildBaguaTray();
+  }
+
+  private buildBaguaTray(): void {
+    const b = this.engine.battle;
+    const { x: cx, y: cy } = ZONES.trayCenter;
+
+    const ringSp = new Sprite(this.textures.bagua.ring);
+    ringSp.anchor.set(0.5);
+    ringSp.scale.set(2.8);
+    ringSp.position.set(cx, cy);
+    this.tableLayer.addChild(ringSp);
+
+    const glowSp = new Sprite(this.textures.bagua.ringGlow);
+    glowSp.anchor.set(0.5);
+    glowSp.scale.set(2.8);
+    glowSp.position.set(cx, cy);
+    glowSp.alpha = 0;
+    this.baguaGlowSprite = glowSp;
+    this.tableLayer.addChild(glowSp);
+
+    // 5 颗新骰排布在八卦盘五芒星落点（摇盅动画期间隐藏已选的 ✓ 槽，避免与弹跳骰重叠）
+    for (let i = 0; i < 5; i++) {
+      const slot = this.freshSlotRect(i);
+      const die = b.fresh[i];
+      if (die && !this.hiddenDieIds.has(die.id)) {
+        const isPicked = b.selected.includes(die.id);
+        if (this.inMotion && isPicked) continue;
+        const vis = this.engine.visibleDie(die);
+        const node = this.createDieNode(vis, slot.size, false, -1, isPicked);
+        node.position.set(slot.cx, slot.cy);
+        this.tableLayer.addChild(node);
+        this.freshDiceNodes.push({ dieId: die.id, node, cx: slot.cx, cy: slot.cy });
+      }
+    }
+
+    // 中央 57×57 四铆钉锻金圆钮（摇盅期间隐藏，显露中枢八卦阵眼！）
+    if (!this.inMotion) {
+      const disabled = this.busy || (b.phase === 'choose' && b.redraw <= 0) || b.phase === 'cleared' || b.phase === 'lost';
+      const label = b.phase === 'choose' ? '重摇' : '投骰';
+
+      const halo = new Graphics();
+      halo.circle(cx, cy, 66).fill({ color: 0xffe68a, alpha: 0.34 });
+      halo.alpha = 0;
+      this.centerHaloGfx = halo;
+      this.tableLayer.addChild(halo);
+
+      const btn = new Container();
+      btn.position.set(cx, cy);
+      const medSp = new Sprite(this.textures.bagua.medallion);
+      medSp.anchor.set(0.5);
+      medSp.scale.set(2.0);
+      if (disabled) {
+        medSp.tint = 0x708088;
+        medSp.alpha = 0.65;
+      }
+      btn.addChild(medSp);
+
+      const lbl = makeText(label, 24, disabled ? 0x202c32 : 0x2b1707, { bold: true });
+      lbl.anchor.set(0.5);
+      btn.addChild(lbl);
+
+      if (!disabled) {
+        btn.eventMode = 'static';
+        btn.cursor = 'pointer';
+        btn.on('pointerover', () => { medSp.texture = this.textures.bagua.medallionHi; });
+        btn.on('pointerout', () => { medSp.texture = this.textures.bagua.medallion; });
+        btn.on('pointerdown', () => { btn.scale.set(0.95); });
+        btn.on('pointerup', () => {
+          btn.scale.set(1.0);
+          this.onCenterButtonClick();
+        });
+      }
+      this.tableLayer.addChild(btn);
+    }
+
+    const noteStr =
+      this.noteOverride !== null
+        ? this.noteOverride
+        : this.busy
+          ? ''
+          : b.phase === 'choose'
+            ? (b.redraw
+              ? `剩余重摇 ${b.redraw} / ${b.maxDraw} 次 · 只重摇未选新骰`
+              : '本局重摇已用完')
+            : `本局可重摇 ${b.redraw} 次`;
+    const note = makeText(noteStr, 15.5, 0xcad4d6);
+    note.anchor.set(0.5, 0);
+    note.position.set(cx, 788);
+    this.noteTextNode = note;
+    this.tableLayer.addChild(note);
+  }
+
+  /**
+   * 构造居中锚点（0,0 为中心）的像素骰子节点，支持：
+   * - 原版 `used` 已选源槽样式（内凹玄铁槽 + ✓ 勾号 + 彩色元素点数，点选即可退回）
+   * - `shine` 点数亮光罩 (`light/1..6.png`)
+   * - `elRing` 五行同色高亮双边 (`elGlow`)
+   * - 真实按下拖拽（移动 > 6px 生成放大浮空副本，否则视为点击选入/退回）
+   */
+  private createDieNode(
+    die: Die,
+    size: number,
+    inCast: boolean,
+    castIdx: number,
+    used: boolean,
+    interactive = true,
+  ): Container {
+    const c = new Container();
+    const col = ELEM_COLORS[die.el];
+    const half = size * 0.5;
+
+    if (used) {
+      // 1:1 复刻 v14.2 源槽「✓ 已选」半透明状态（点击可直接退回出骰区！）
+      const ug = new Graphics();
+      drawStonePanel(ug, -half, -half, size, size, { fill: 0x141d23, border: 0x596c75, rivets: false, alpha: 0.78 });
+      // 像素勾号 ✓
+      ug.moveTo(-14, 0).lineTo(-4, 10).lineTo(15, -11).stroke({ color: col.gem, width: 3.5 });
+      c.addChild(ug);
+      const ut = makeText(`${die.el}${die.n}`, 15, col.gem, { bold: true });
+      ut.anchor.set(0.5);
+      ut.position.set(0, half - 17);
+      c.addChild(ut);
+      c.alpha = 0.72;
+      if (interactive && !this.busy && this.engine.battle.phase === 'choose') {
+        c.eventMode = 'static';
+        c.cursor = 'pointer';
+        c.on('pointerup', () => this.onClickDie(die.id));
+      }
+      return c;
+    }
+
+    if (die.blinded) {
+      const g = new Graphics();
+      drawStonePanel(g, -half, -half, size, size, { fill: 0x160f24, border: 0x9b5de5, rivets: false });
+      g.circle(0, -size * 0.05, size * 0.28).fill({ color: 0x5c2a9d, alpha: 0.55 });
+      c.addChild(g);
+      const qm = makeText('?', Math.round(size * 0.44), 0xdcb8ff, { bold: true, stroke: 0x130824 });
+      qm.anchor.set(0.5);
+      qm.position.set(0, -size * 0.05);
+      const bTag = makeText('黑气', 13, 0xc79bff, { bold: true });
+      bTag.anchor.set(0.5);
+      bTag.position.set(0, half - 12);
+      c.addChild(qm, bTag);
+    } else {
+      // 五行同色高亮双边 (`elGlow`，默认隐藏)
+      const elRing = new Graphics();
+      elRing.rect(-half + 4, -half + 2, size - 8, size - 4).stroke({ color: 0xfff8d0, width: 3 });
+      elRing.rect(-half + 1, -half - 1, size - 2, size + 2).stroke({ color: col.gem, width: 4 });
+      elRing.visible = false;
+      elRing.label = 'elRing';
+      c.addChild(elRing);
+
+      // 物理骰子投影
+      const shG = new Graphics();
+      shG.rect(-size * 0.41, -size * 0.37, size * 0.82, size * 0.84).fill({ color: 0x071218, alpha: 0.55 });
+      c.addChild(shG);
+
+      const sp = new Sprite(this.textures.dice[dieKey(die.el, die.n)]);
+      sp.anchor.set(0.5);
+      const sc = (size * 0.88) / Math.max(sp.texture.width || 15, sp.texture.height || 16);
+      sp.scale.set(sc);
+      sp.position.set(0, -size * 0.04);
+      sp.label = 'resin';
+      c.addChild(sp);
+
+      // 计分高亮点数光罩 (`assets/light/1..6.png` + 暖橙描边回影，复刻 v14.2 drop-shadow(#ff8d20))
+      const shineWrap = new Container();
+      shineWrap.visible = false;
+      shineWrap.alpha = 0;
+      shineWrap.label = 'shine';
+      const shineBack = new Sprite(this.textures.lights[die.n]);
+      shineBack.anchor.set(0.5);
+      shineBack.scale.set(sc * 1.06);
+      shineBack.position.set(1.5, -size * 0.04 + 1.5);
+      shineBack.tint = 0xff8d20;
+      const shine = new Sprite(this.textures.lights[die.n]);
+      shine.anchor.set(0.5);
+      shine.scale.set(sc);
+      shine.position.set(0, -size * 0.04);
+      shine.tint = 0xfff6a8;
+      shineWrap.addChild(shineBack, shine);
+      c.addChild(shineWrap);
+
+      // 底部五行铭牌 (`sealBadge`)
+      const badge = new Container();
+      badge.label = 'badge';
+      const g = new Graphics();
+      const bw = Math.round(size * 0.36);
+      const bh = Math.round(size * 0.26);
+      g.rect(-bw * 0.5, half - bh + 2, bw, bh).fill({ color: 0x0a1b23 });
+      g.rect(-bw * 0.5, half - bh + 2, bw, bh).stroke({ color: col.deep, width: 2 });
+      badge.addChild(g);
+      const elTxt = makeText(die.el, Math.max(13, Math.round(bh * 0.72)), col.gem, { bold: true });
+      elTxt.anchor.set(0.5);
+      elTxt.position.set(0, half - bh * 0.5 + 2);
+      badge.addChild(elTxt);
+      c.addChild(badge);
+
+      // 灵骰/施法印记角标（术+2 / 玄+3 / 仙×1.5）
+      const mk = die.tempMark || die.mark;
+      if (mk) {
+        const mkLabel = mk === '仙' ? '仙×1.5' : mk === '玄' ? '玄+3' : mk === '强术' ? '术+3' : '术+2';
+        const mkBg = mk === '仙' ? 0x8c2416 : mk === '玄' ? 0x115748 : 0x4e2f70;
+        const mkCol = mk === '仙' ? 0xffd966 : mk === '玄' ? 0x7cf5bc : 0xf5ce81;
+        const mg = new Graphics();
+        const mx0 = inCast ? -half - 2 : half - 44;
+        mg.rect(mx0, -half - 4, 46, 18).fill({ color: mkBg, alpha: 0.96 });
+        mg.rect(mx0, -half - 4, 46, 18).stroke({ color: mkCol, width: 1.5 });
+        c.addChild(mg);
+        const mt = makeText(mkLabel, 11, 0xfff4d0, { bold: true });
+        mt.position.set(mx0 + 3, -half - 2);
+        c.addChild(mt);
+      }
+
+      if (inCast && !this.busy && !this.tallyActive) {
+        const xb = new Graphics();
+        xb.rect(half - 22, -half, 22, 22).fill({ color: 0x0c1c23 });
+        xb.rect(half - 22, -half, 22, 22).stroke({ color: col.deep, width: 2 });
+        c.addChild(xb);
+        const xt = makeText('×', 16, col.gem, { bold: true });
+        xt.anchor.set(0.5);
+        xt.position.set(half - 11, -half + 11);
+        c.addChild(xt);
+      }
+
+      if (die.locked) {
+        const lg = new Graphics();
+        lg.rect(-half, -half, size, size).fill({ color: 0x091a28, alpha: 0.62 });
+        lg.rect(-half, -half, size, size).stroke({ color: PALETTE.cyan, width: 2 });
+        c.addChild(lg);
+        const lt = makeText('锁', 24, PALETTE.cyan, { bold: true, stroke: 0x061018 });
+        lt.anchor.set(0.5);
+        lt.position.set(0, -size * 0.05);
+        c.addChild(lt);
+      }
+    }
+
+    if (interactive && !die.locked && !this.busy && this.engine.battle.phase === 'choose') {
+      c.eventMode = 'static';
+      c.cursor = 'pointer';
+      c.on('pointerover', () => {
+        if (!this.dragState) c.scale.set(1.04);
+      });
+      c.on('pointerout', () => {
+        if (!this.dragState) c.scale.set(1.0);
+      });
+      c.on('pointerdown', (e: FederatedPointerEvent) => {
+        if (this.busy || this.modal || this.dragState) return;
+        const local = this.toLocal(e.global);
+        this.dragState = {
+          dieId: die.id,
+          die,
+          fromCastIdx: inCast ? castIdx : -1,
+          startX: local.x,
+          startY: local.y,
+          moved: false,
+          clone: null,
+          sourceNode: c,
+        };
+      });
+    }
+    return c;
+  }
+
+  // ===== 真实拖拽系统（1:1 复刻 v14.2 pointermove/pointerup 换位/入列/退回） =====
+  private onGlobalPointerMove(e: FederatedPointerEvent): void {
+    const d = this.dragState;
+    if (!d) return;
+    const pt = this.toLocal(e.global);
+    if (!d.moved && Math.hypot(pt.x - d.startX, pt.y - d.startY) < 7) return;
+    if (!d.moved) {
+      d.moved = true;
+      const clone = this.createDieNode(d.die, 108, false, -1, false, false);
+      clone.scale.set(1.08);
+      clone.alpha = 0.94;
+      this.dragLayer.addChild(clone);
+      d.clone = clone;
+      d.sourceNode.alpha = 0.32;
+    }
+    if (!d.clone) return;
+    d.clone.position.set(pt.x, pt.y - 6);
+
+    // 高亮悬停的目标出骰槽
+    const hitCast = this.hitTestCastSlot(pt.x, pt.y);
+    this.castDropRings.forEach((ring, i) => {
+      ring.visible = hitCast === i && i !== d.fromCastIdx;
+    });
+  }
+
+  private onGlobalPointerUp(e: FederatedPointerEvent): void {
+    const d = this.dragState;
+    if (!d) return;
+    const pt = this.toLocal(e.global);
+    this.cancelDrag();
+    if (this.busy || this.modal || this.engine.battle.phase !== 'choose') return;
+
+    if (!d.moved) {
+      this.onClickDie(d.dieId);
+      return;
+    }
+
+    const hitCast = this.hitTestCastSlot(pt.x, pt.y);
+    if (hitCast >= 0) {
+      if (d.fromCastIdx >= 0) {
+        if (hitCast !== d.fromCastIdx) {
+          this.engine.swapCastSlots(d.fromCastIdx, hitCast);
+          soundEngine.dieClickSfx('swap');
+          this.rebuild();
+        }
+      } else {
+        const res = this.engine.placeDieInCast(d.dieId, hitCast);
+        this.lastAddedCastDieId = d.dieId;
+        soundEngine.dieClickSfx('pick');
+        platform.vibrateLight();
+        if (res.readyToCast) void this.resolveHandAnimated();
+        else this.rebuild();
+      }
+      return;
+    }
+
+    // 从出骰区拖到空白/存骰/新骰区 => 退回或与目标骰子互换
+    if (d.fromCastIdx >= 0) {
+      const hitSrc = this.hitTestSourceDie(pt.x, pt.y);
+      if (hitSrc && hitSrc !== d.dieId && !this.engine.battle.selected.includes(hitSrc)) {
+        this.engine.placeDieInCast(hitSrc, d.fromCastIdx);
+        soundEngine.dieClickSfx('swap');
+        this.rebuild();
+      } else {
+        this.engine.removeCastSlot(d.fromCastIdx);
+        soundEngine.dieClickSfx('drop');
+        this.rebuild();
+      }
+    }
+  }
+
+  private hitTestCastSlot(x: number, y: number): number {
+    for (let i = 0; i < 5; i++) {
+      const r = this.castSlotRect(i);
+      if (x >= r.x - 6 && x <= r.x + r.size + 6 && y >= r.y - 6 && y <= r.y + r.size + 6) return i;
+    }
+    return -1;
+  }
+
+  private hitTestSourceDie(x: number, y: number): string | null {
+    for (const item of [...this.holdDiceNodes, ...this.freshDiceNodes]) {
+      if (Math.hypot(x - item.cx, y - item.cy) <= 54) return item.dieId;
+    }
+    return null;
+  }
+
+  private cancelDrag(): void {
+    if (!this.dragState) return;
+    if (this.dragState.clone) {
+      this.dragState.clone.destroy({ children: true });
+    }
+    if (!this.dragState.sourceNode.destroyed) {
+      this.dragState.sourceNode.alpha = 1;
+    }
+    this.dragState = null;
+    for (const r of this.castDropRings) r.visible = false;
+  }
+
+  private onClickDie(dieId: string): void {
+    if (this.busy || this.modal) return;
+    soundEngine.unlock();
+    const res = this.engine.toggleSelect(dieId);
+    soundEngine.dieClickSfx(res.selected ? 'pick' : 'drop');
+    platform.vibrateLight();
+    if (res.selected) this.lastAddedCastDieId = dieId;
+    if (res.readyToCast) {
+      void this.resolveHandAnimated();
+    } else {
+      this.rebuild();
+    }
+  }
+
+  private onCenterButtonClick(): void {
+    soundEngine.unlock();
+    const b = this.engine.battle;
+    if (b.phase === 'seed') void this.shakeCup('seed');
+    else if (b.phase === 'ready') void this.shakeCup('roll');
+    else if (b.phase === 'choose' && b.redraw > 0) void this.shakeCup('reroll');
+  }
+
+  private async performWashAnimated(): Promise<void> {
+    if (this.busy) return;
+    if (!this.engine.washPoolToSeed()) return;
+    this.modal = null;
+    this.lowPoolWarned = false;
+    this.rebuild();
+    await this.shakeCup('seed');
+    await this.shakeCup('roll');
+  }
+
+  // =========================================================================
+  // 1:1 复刻 v14.2 完整骰盅演出：盖盅 → 摇盅(clatter) → 揭盅 → 6 帧滚动 3 次弹跳
+  // + 3 级青石落骰声(dieLandSfx) → 翻骰金币飞入(payLuck) → 错峰抛物线归位！
+  // =========================================================================
+  private async shakeCup(mode: 'seed' | 'roll' | 'reroll'): Promise<void> {
+    const seed = mode === 'seed';
+    const again = mode === 'reroll';
+    const expected = seed ? 'seed' : again ? 'choose' : 'ready';
+    const b = this.engine.battle;
+    if (this.busy || this.modal || this.dragState || b.phase !== expected || (again && b.redraw < 1)) return;
+
+    this.busy = true;
+    this.inMotion = true;
+    this.cancelDrag();
+    this.clearMotionDice();
+
+    const rest = this.cupRestPos();
+    const { x: trayCx, y: trayCy } = ZONES.trayCenter;
+
+    try {
+      // 回风符触发额外重摇时先播符箓发动动画（1:1 v14.2 `game.js` line 891）
+      if (again && b.redraw === 1 && this.engine.run.charms.includes(3)) {
+        this.rebuild();
+        await this.evokeCharmAnimation(3, '额外重摇', false, 0);
+      }
+
+      // 1. 盖盅降落（seed 模式轻快落盅 240ms；roll / reroll 模式 330ms 从右上方猛然罩下）
+      this.cupSprite.visible = true;
+      this.cupSprite.alpha = 1;
+      this.cupSprite.rotation = 0;
+      this.cupSprite.scale.set(344 / (this.textures.cup.width || 344), 338 / (this.textures.cup.height || 338));
+      const baseSx = this.cupSprite.scale.x;
+      const baseSy = this.cupSprite.scale.y;
+
+      this.formulaOverride = seed ? '投出 3 颗存骰' : again ? '保留已选骰，重摇其余新骰' : '盖盅摇骰';
+      this.noteOverride = '落盅';
+      this.rebuild();
+      await animateMs(seed ? 240 : 330, (q) => {
+        if (q <= 0.86) {
+          const p = q / 0.86;
+          const pe = easeOutQuad(p);
+          this.cupSprite.position.set(rest.x + 85 * (1 - pe), rest.y - (seed ? 220 : 305) * (1 - pe) + 6 * p);
+          this.cupSprite.rotation = (((seed ? 16 : 21) * (1 - pe)) * Math.PI) / 180;
+          const sc = lerp(seed ? 1.16 : 1.22, 0.985, pe);
+          this.cupSprite.scale.set(baseSx * sc, baseSy * sc);
+          this.cupSprite.alpha = Math.min(1, q / 0.35);
+        } else {
+          const p = (q - 0.86) / 0.14;
+          this.cupSprite.position.set(rest.x, rest.y + 6 * (1 - p));
+          this.cupSprite.rotation = 0;
+          const sc = lerp(0.985, 1, p);
+          this.cupSprite.scale.set(baseSx * sc, baseSy * sc);
+          this.cupSprite.alpha = 1;
+        }
+      });
+
+      // 2. 引擎抽骰（deferLuckCoins=true，待揭盅后播金币飞入入账！）
+      let luckReward: LuckReward | null = null;
+      let events: string[] = [];
+      let rolledDice: Die[] = [];
+
+      if (seed) {
+        luckReward = this.engine.seedDice(true);
+        rolledDice = this.engine.battle.keep.slice();
+      } else if (again) {
+        const res = this.engine.rerollLoose(Date.now(), true);
+        luckReward = res.luckReward;
+        rolledDice = this.engine.battle.fresh.filter((d) => res.rerolledIds.includes(d.id));
+      } else {
+        this.lastCast = null;
+        const res = this.engine.rollFresh(Date.now(), true);
+        luckReward = res.luckReward;
+        events = res.events;
+        rolledDice = this.engine.battle.fresh.slice();
+      }
+
+      this.hiddenDieIds = new Set(rolledDice.map((d) => d.id));
+      this.formulaOverride = seed ? '投出 3 颗存骰' : again ? '保留已选骰，重摇其余新骰' : '摇骰中';
+      this.noteOverride = '摇骰中';
+      this.rebuild();
+
+      // 3. 剧烈摇盅（4 次 330ms / 10 次 730ms）+ 21 声原版空腔哗啦声
+      const swings = seed ? 4 : 10;
+      const shakeDur = seed ? 330 : 730;
+      soundEngine.clatter();
+      await animateMs(shakeDur, (q) => {
+        const pos = q * (swings + 1);
+        const seg = Math.min(swings, Math.floor(pos));
+        const frac = easeInOutQuad(pos - seg);
+        const kf = (idx: number) => {
+          if (idx <= 0 || idx > swings) return { x: 0, y: 0, rot: 0, sc: 1 };
+          const i = idx - 1;
+          const sgn = i % 2 ? -1 : 1;
+          const k = Math.sin(((i + 1) / (swings + 1)) * Math.PI) * 0.52 + 0.48;
+          return { x: sgn * 26 * k, y: -6 + Math.sin(i * 2.12) * 11 * k, rot: sgn * k * 9, sc: 1.018 };
+        };
+        const a = kf(seg);
+        const c2 = kf(seg + 1);
+        this.cupSprite.position.set(rest.x + lerp(a.x, c2.x, frac), rest.y + lerp(a.y, c2.y, frac));
+        this.cupSprite.rotation = (lerp(a.rot, c2.rot, frac) * Math.PI) / 180;
+        const sc = lerp(a.sc, c2.sc, frac);
+        this.cupSprite.scale.set(baseSx * sc, baseSy * sc);
+      });
+
+      // 4. 在八卦盘内生成随机防碰撞散落骰子 + 揭盅飞离 + 6 帧翻滚 3 次物理弹跳！
+      const scatter = rolledPositions(rolledDice.length);
+      if (seed) scatter.sort((a, c2) => (a.x - 0.4 * a.y) - (c2.x - 0.4 * c2.y));
+
+      const dieSize = seed ? 98 : ZONES.freshSize;
+      const bodies: TumbleBody[] = rolledDice.map((d, idx) => {
+        const vis = this.engine.visibleDie(d);
+        const p = scatter[idx];
+        const scatterX = trayCx + p.x;
+        const scatterY = trayCy + p.y;
+        const dst = seed
+          ? this.holdSlotRect(this.engine.battle.keep.findIndex((x) => x.id === d.id))
+          : this.freshSlotRect(this.engine.battle.fresh.findIndex((x) => x.id === d.id));
+
+        const node = new Container();
+        // 金色气运光环（payLuck 时亮起）
+        const luckHalo = new Graphics();
+        luckHalo.rect(-dieSize * 0.48, -dieSize * 0.48, dieSize * 0.96, dieSize * 0.96).stroke({ color: 0xfff8c4, width: 3 });
+        luckHalo.rect(-dieSize * 0.52, -dieSize * 0.52, dieSize * 1.04, dieSize * 1.04).stroke({ color: 0xffbe3b, width: 4 });
+        luckHalo.visible = false;
+        node.addChild(luckHalo);
+
+        const sh = new Graphics();
+        sh.rect(-dieSize * 0.4, -dieSize * 0.35, dieSize * 0.8, dieSize * 0.8).fill({ color: 0x061018, alpha: 0.5 });
+        node.addChild(sh);
+
+        const resin = new Sprite(this.textures.dice[dieKey(vis.el, vis.n)]);
+        resin.anchor.set(0.5);
+        const baseScale = (dieSize * 0.88) / Math.max(resin.texture.width || 15, resin.texture.height || 16);
+        resin.scale.set(baseScale);
+        resin.position.set(0, -dieSize * 0.04);
+        node.addChild(resin);
+
+        const shine = new Sprite(this.textures.lights[vis.n]);
+        shine.anchor.set(0.5);
+        shine.scale.set(baseScale);
+        shine.position.set(0, -dieSize * 0.04);
+        shine.alpha = 0;
+        node.addChild(shine);
+
+        const badge = new Container();
+        const col = ELEM_COLORS[vis.el];
+        const bw = Math.round(dieSize * 0.36);
+        const bh = Math.round(dieSize * 0.26);
+        const bg = new Graphics();
+        bg.rect(-bw * 0.5, dieSize * 0.5 - bh + 2, bw, bh).fill({ color: 0x0a1b23 });
+        bg.rect(-bw * 0.5, dieSize * 0.5 - bh + 2, bw, bh).stroke({ color: col.deep, width: 2 });
+        const bt = makeText(vis.el, Math.max(13, Math.round(bh * 0.72)), col.gem, { bold: true });
+        bt.anchor.set(0.5);
+        bt.position.set(0, dieSize * 0.5 - bh * 0.5 + 2);
+        badge.addChild(bg, bt);
+        badge.visible = false;
+        node.addChild(badge);
+
+        node.position.set(scatterX, scatterY);
+        node.scale.set(0.77);
+        // 骰子放在骰盅下方（index 0），保证揭盅时骰盅自然盖在上方飞走！
+        this.motionLayer.addChildAt(node, 0);
+
+        return {
+          die: vis,
+          node,
+          resin,
+          shine,
+          luckHalo,
+          badge,
+          p,
+          scatterX,
+          scatterY,
+          dstX: dst.cx,
+          dstY: dst.cy,
+          angle: Math.random() * 98 - 49,
+          spin: (Math.random() > 0.5 ? 1 : -1) * (35 + Math.random() * 92),
+          start: Math.random() * 0.16,
+          phase: Math.random() * Math.PI * 2,
+          curFrame: -1,
+          bounces: 0,
+          baseScale,
+        };
+      });
+
+      this.setFormulaAndNote('骰子落定后自动归位', '揭盅');
+      soundEngine.sound(300, 0.11, 0.036, 0.3);
+
+      // 并行：骰盅扬起飞离 (420ms) + 骰子 3 次弹跳翻滚 (880ms / 755ms)
+      const liftPromise = animateMs(420, (q) => {
+        const e = easeInQuad(q);
+        if (q <= 0.21) {
+          const p = q / 0.21;
+          this.cupSprite.position.set(rest.x - 5 * p, rest.y - 24 * p);
+          this.cupSprite.rotation = ((-5 * p) * Math.PI) / 180;
+          const sc = lerp(1, 1.04, p);
+          this.cupSprite.scale.set(baseSx * sc, baseSy * sc);
+          this.cupSprite.alpha = 1;
+        } else if (q <= 0.68) {
+          const p = (q - 0.21) / 0.47;
+          this.cupSprite.position.set(rest.x + lerp(-5, 44, p), rest.y + lerp(-24, -219, p));
+          this.cupSprite.rotation = (lerp(-5, 14, p) * Math.PI) / 180;
+          const sc = lerp(1.04, 1.13, p);
+          this.cupSprite.scale.set(baseSx * sc, baseSy * sc);
+          this.cupSprite.alpha = 1;
+        } else {
+          const p = (q - 0.68) / 0.32;
+          this.cupSprite.position.set(rest.x + lerp(44, 120, e), rest.y + lerp(-219, -403, e));
+          this.cupSprite.rotation = (lerp(14, 23, p) * Math.PI) / 180;
+          const sc = lerp(1.13, 1.18, p);
+          this.cupSprite.scale.set(baseSx * sc, baseSy * sc);
+          this.cupSprite.alpha = 1 - p;
+        }
+      });
+
+      const tumblePromise = animateMs(seed ? 880 : 755, (t) => {
+        for (const a of bodies) {
+          const u = clamp01((t - 0.16 - a.start) / 0.68);
+          const q = 1 - u;
+          const h = Math.abs(Math.sin(u * Math.PI * 2.95)) * q * q * 45;
+          const X = a.scatterX - a.p.x * 0.48 * q * q + Math.sin(a.phase) * 17 * q;
+          const Y = a.scatterY - a.p.y * 0.48 * q * q + Math.cos(a.phase) * 17 * q - h;
+          const f = Math.round(6 * q * q);
+          if (a.curFrame !== f) {
+            const frames = this.textures.diceSpin[dieKey(a.die.el, a.die.n)];
+            if (frames?.[f]) a.resin.texture = frames[f];
+            a.curFrame = f;
+          }
+          a.node.position.set(X, Y);
+          a.node.rotation = ((a.angle + a.spin * q * q) * Math.PI) / 180;
+          a.node.scale.set(0.82 + h * 0.003 + (f ? 0.32 : 0));
+
+          if (a.bounces === 0 && u >= 0.33) { a.bounces = 1; soundEngine.dieLandSfx(0); }
+          else if (a.bounces === 1 && u >= 0.67) { a.bounces = 2; soundEngine.dieLandSfx(1); }
+          else if (a.bounces === 2 && u >= 0.97) { a.bounces = 3; soundEngine.dieLandSfx(2); }
+        }
+      });
+
+      await Promise.all([liftPromise, tumblePromise]);
+      this.cupSprite.visible = false;
+
+      // 落定后确保回到清晰正面贴图并显示五行底标
+      for (const a of bodies) {
+        a.resin.texture = this.textures.dice[dieKey(a.die.el, a.die.n)];
+        a.badge.visible = true;
+      }
+      this.setFormulaAndNote(undefined, seed ? '初始存骰' : again ? '重摇结果' : '本轮新骰');
+
+      // 5. 翻出牌型购买点奖励完整演出 (`payLuck`：金边弹跳 + 金徽与 4 颗金星拖尾飞入左上购买点！)
+      let rewarded = false;
+      if (luckReward && luckReward.value > 0) {
+        rewarded = true;
+        await this.playLuckRewardFlight(luckReward, bodies);
+      }
+
+      // 播放 BOSS 免疫钟鸣或提示
+      for (const ev of events) {
+        if (ev.includes('免疫')) soundEngine.immuneChime();
+      }
+      if (!rewarded && events.length) this.showToast(events[0], 2.3);
+
+      // 停顿展示结果再归位（有金币飞行则缩短停顿）
+      await delay(rewarded ? 240 : 880);
+
+      // 6. 错峰抛物线归位动画（存骰 arc=32px 飞入左下存骰槽 / 新骰 arc=7px 归入五芒星盘位）
+      this.setFormulaAndNote(seed ? '' : undefined, seed ? '存骰归位' : '归位');
+      const stagger = seed ? 0.1 : 0.026;
+      const travel = seed ? 0.8 : 0.89;
+      const arc = seed ? 32 : 7;
+      await animateMs(seed ? 560 : 375, (t) => {
+        for (let i = 0; i < bodies.length; i++) {
+          const a = bodies[i];
+          const p = clamp01((t - i * stagger) / travel);
+          const q = 1 - p * p * (3 - 2 * p);
+          a.node.position.set(
+            a.dstX + (a.scatterX - a.dstX) * q,
+            a.dstY + (a.scatterY - a.dstY) * q - arc * Math.sin(Math.PI * p),
+          );
+          a.node.rotation = (a.angle * q * Math.PI) / 180;
+          a.node.scale.set(1 - q * 0.18);
+        }
+      });
+    } finally {
+      this.cupSprite.visible = false;
+      this.clearMotionDice();
+      this.hiddenDieIds.clear();
+      this.inMotion = false;
+      this.formulaOverride = null;
+      this.noteOverride = null;
+      this.busy = false;
+      this.rebuild();
+
+      // 1:1 复刻 v14.2 骰池不足 5 颗提醒弹窗
+      if (this.engine.battle.pool.length >= 5) {
+        this.lowPoolWarned = false;
+      } else if (!this.lowPoolWarned && this.engine.battle.phase === 'choose' && !this.modal) {
+        this.lowPoolWarned = true;
+        this.modal = 'low_pool';
+        this.rebuild();
+      }
+    }
+  }
+
+  /** 1:1 复刻 v14.2 `payLuck()`：骰子逐颗亮金边弹跳 + 中央金徽 + 4 颗金星拖尾弧线飞入购买点！ */
+  private async playLuckRewardFlight(reward: LuckReward, bodies: TumbleBody[]): Promise<void> {
+    const hits = bodies.filter((b) => reward.ids.includes(b.die.id));
+    const quiet = bodies.filter((b) => !reward.ids.includes(b.die.id));
+    quiet.forEach((b) => { b.node.alpha = 0.46; });
+
+    // 中央结算铭牌
+    const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
+    const plaque = new Container();
+    plaque.position.set(midCx, 610);
+    const labelStr = `${reward.names}${reward.charBonus ? ` (玄符+${reward.charBonus})` : ''}`;
+    const lTxt = makeText(labelStr, 20, 0xffe99e, { bold: true });
+    const vSp = new Sprite(getChunkyTexture(`+${reward.value}`, { scale: 3, outline: '#3b1d05', top: '#fffce0', mid: '#ffd966', bot: '#d48d28' }));
+    const pw = lTxt.width + vSp.width + 68;
+    const ph = 52;
+    const pg = new Graphics();
+    drawStonePanel(pg, -pw * 0.5, -ph * 0.5, pw, ph, { fill: 0x523410, border: 0xffd767, rivets: false });
+    plaque.addChild(pg);
+    lTxt.anchor.set(0, 0.5);
+    lTxt.position.set(-pw * 0.5 + 18, 0);
+    const coinSp = new Sprite(this.textures.bagua.coin);
+    coinSp.anchor.set(0.5);
+    coinSp.scale.set(1.1);
+    coinSp.position.set(lTxt.x + lTxt.width + 18, 0);
+    vSp.anchor.set(0, 0.5);
+    vSp.position.set(coinSp.x + 14, 0);
+    plaque.addChild(lTxt, coinSp, vSp);
+    this.fxLayer.addChild(plaque);
+    if (this.formulaTextNode) this.formulaTextNode.visible = false;
+
+    this.addSpring(plaque, 0.24, (q) => {
+      const sc = q < 0.35 ? lerp(0.85, 1.16, q / 0.35) : lerp(1.16, 1.0, (q - 0.35) / 0.65);
+      plaque.scale.set(sc);
+    });
+
+    // 逐颗点亮触发奖励的骰子金边 + 弹跳 + 金星 + 递增脆音
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      h.luckHalo.visible = true;
+      h.shine.alpha = 1;
+      const baseY = h.node.y;
+      this.addSpring(h.node, 0.3, (q) => {
+        const peak = Math.sin(q * Math.PI);
+        h.node.y = baseY - peak * 8;
+        h.node.scale.set(0.82 + peak * 0.18);
+      });
+      this.spawnStars(h.node.x, h.node.y, 0xffd966, 10);
+      soundEngine.tick(i + 1, true);
+      await delay(105);
+    }
+    await delay(200);
+
+    // 生成飞行金徽 `+value` + 4 颗金色尾迹光球 (`coinTrail`) 弧线飞入左上角购买点！
+    const sx = midCx;
+    const sy = 610;
+    const ex = this.moneyCardCenter.x;
+    const ey = this.moneyCardCenter.y;
+    const mx = (sx + ex) * 0.5;
+    const my = Math.min(sy, ey) - 68;
+
+    const fly = new Container();
+    const fg = new Graphics();
+    drawStonePanel(fg, -48, -22, 96, 44, { fill: 0x3f260c, border: 0xffe07c, rivets: false });
+    const fc = new Sprite(this.textures.bagua.coin);
+    fc.anchor.set(0.5);
+    fc.scale.set(1.1);
+    fc.position.set(-22, 0);
+    const fv = new Sprite(getChunkyTexture(`+${reward.value}`, { scale: 3, outline: '#2e1505', top: '#fffce0', mid: '#ffe07c', bot: '#d48d28' }));
+    fv.anchor.set(0.5);
+    fv.position.set(14, 0);
+    fly.addChild(fg, fc, fv);
+    fly.position.set(sx, sy);
+    this.fxLayer.addChild(fly);
+
+    const trails: Graphics[] = [];
+    for (let k = 0; k < 4; k++) {
+      const orb = new Graphics();
+      orb.rect(-6, -6, 12, 12).fill({ color: 0xffe483 });
+      orb.rect(-3, -3, 6, 6).fill({ color: 0xffffff });
+      orb.position.set(sx, sy);
+      this.fxLayer.addChild(orb);
+      trails.push(orb);
+    }
+
+    soundEngine.sound(660, 0.14, 0.045, 1.45);
+    const bez = (p: number, offsetY = 0) => {
+      const inv = 1 - p;
+      return {
+        x: inv * inv * sx + 2 * inv * p * mx + p * p * ex,
+        y: inv * inv * sy + 2 * inv * p * (my + offsetY) + p * p * ey,
+      };
+    };
+
+    await animateMs(540, (t) => {
+      const p = clamp01(t / 0.9);
+      const pe = easeInOutQuad(p);
+      const pos = bez(pe);
+      fly.position.set(pos.x, pos.y);
+      fly.scale.set(p < 0.46 ? lerp(0.88, 1.24, p / 0.46) : lerp(1.24, 0.76, (p - 0.46) / 0.54));
+
+      trails.forEach((orb, k) => {
+        const tp = clamp01((t - (k + 1) * 0.06) / 0.8);
+        if (tp <= 0 || tp >= 1) {
+          orb.alpha = 0;
+          return;
+        }
+        const tpos = bez(easeInOutQuad(tp), (k % 2 ? -1 : 1) * 11);
+        orb.position.set(tpos.x, tpos.y);
+        orb.scale.set(tp < 0.5 ? lerp(0.8, 1.15, tp * 2) : lerp(1.15, 0.25, (tp - 0.5) * 2));
+        orb.alpha = tp < 0.7 ? 0.92 : (1 - tp) / 0.3;
+      });
+    });
+
+    fly.destroy({ children: true });
+    trails.forEach((o) => o.destroy());
+
+    // 飞抵瞬间入账：购买点跳涨弹性放大 + 16 颗金星 + charm 音效！
+    this.engine.creditLuckCoins(reward.value);
+    if (this.moneyValueText) {
+      this.moneyValueText.text = String(this.engine.run.coins);
+      const mt = this.moneyValueText;
+      this.addSpring(mt, 0.28, (q) => {
+        const sc = q < 0.32 ? lerp(0.95, 1.48, q / 0.32) : lerp(1.48, 1.0, (q - 0.32) / 0.68);
+        mt.scale.set(sc);
+      });
+    }
+    this.spawnStars(ex, ey, 0xffd966, 16);
+    soundEngine.sample('charm', 0.34, 1.22);
+    soundEngine.tick(5, true);
+    this.showToast(`${reward.names}  购买点 +${reward.value}`, 2.0);
+    await delay(240);
+
+    plaque.destroy({ children: true });
+    if (this.formulaTextNode) this.formulaTextNode.visible = true;
+    hits.forEach((h) => { h.luckHalo.visible = false; h.shine.alpha = 0; });
+    quiet.forEach((b) => { b.node.alpha = 1; });
+  }
+
+  /**
+   * 1:1 复刻 v14.2 完整符箓发动飞入演出 (`evoke`)：
+   * 符箓卷轴从左侧栏对应符槽起飞 → 抛物线翻滚旋转 → 战场中央闪白放大 → 魔法阵展开 + 铭牌滑入！
+   */
+  private async evokeCharmAnimation(charmId: number, label: string, isXMult: boolean, order: number, customName?: string): Promise<void> {
+    const q = CHARMS[charmId];
+    const name = q?.name ?? customName ?? '觉醒技';
+    const tier = q?.tier ?? 1;
+    const colHex = isXMult ? '#ff9068' : SEAL_TIER_HEX[tier] ?? '#76f2be';
+    const colNum = isXMult ? 0xff9068 : SEAL_TIER_NUM[tier] ?? 0x76f2be;
+    const slotIdx = this.engine.run.charms.indexOf(charmId);
+    const origin = slotIdx >= 0 && this.charmSlotCenters[slotIdx]
+      ? this.charmSlotCenters[slotIdx]
+      : { x: 140, y: 420 };
+
+    const dstArtX = ZONES.arena.x + ZONES.arena.w * 0.36;
+    const dstArtY = 200;
+    const bannerX = dstArtX + 188;
+
+    this.arenaEngine.proc = { at: performance.now(), duration: 800, col: colHex };
+    soundEngine.duck(0.57, 0.62);
+    soundEngine.sound(580, 0.17, 0.04, 2.6, 0, 'noise');
+    soundEngine.sample('charm', 0.5, 1 + order * 0.1, 0.13);
+    soundEngine.sound(166, 0.28, 0.08, 0.4, 0.17);
+    this.spawnStars(origin.x, origin.y, colNum, 16);
+
+    const flashGfx = new Graphics();
+    flashGfx.circle(0, 0, 56).fill({ color: 0xfff8d6, alpha: 0.72 });
+    flashGfx.visible = false;
+    this.fxLayer.addChild(flashGfx);
+
+    const art = charmId >= 0 && this.textures.charms[charmId]
+      ? new Sprite(this.textures.charms[charmId])
+      : new Sprite(this.textures.bagua.taijiSeal);
+    art.anchor.set(0.5);
+    const fullScale = charmId >= 0 ? 2.6 : 1.9;
+    this.fxLayer.addChild(art);
+
+    const banner = new Container();
+    const bg = new Graphics();
+    bg.rect(-140, -56, 280, 112).fill({ color: 0x081720, alpha: 0.92 });
+    bg.rect(-140, -56, 280, 3).fill({ color: colNum });
+    bg.rect(-140, 53, 280, 3).fill({ color: colNum });
+    const n1 = makeText(name, 30, 0xfff0be, { bold: true, stroke: 0x123139 });
+    n1.anchor.set(0.5);
+    n1.position.set(0, -20);
+    const n2 = makeText(label, label.length > 6 ? 22 : 28, colNum, { bold: true, stroke: 0x123139 });
+    n2.anchor.set(0.5);
+    n2.position.set(0, 22);
+    banner.addChild(bg, n1, n2);
+    banner.position.set(bannerX - 35, dstArtY);
+    banner.alpha = 0;
+    this.fxLayer.addChild(banner);
+
+    const dx = origin.x - dstArtX;
+    const dy = origin.y - dstArtY;
+    await animateMs(780, (t) => {
+      // 符箓起飞翻滚轨迹（1:1 v14.2 6 段关键帧）
+      if (t < 0.14) {
+        const p = t / 0.14;
+        art.position.set(dstArtX + lerp(dx, dx * 0.46, p), dstArtY + lerp(dy, dy * 0.22 - 63, p));
+        art.scale.set(fullScale * lerp(0.55, 0.95, p));
+        art.rotation = (lerp(-20, 17, p) * Math.PI) / 180;
+        art.alpha = 1;
+      } else if (t < 0.27) {
+        const p = (t - 0.14) / 0.13;
+        art.position.set(dstArtX + dx * 0.46 * (1 - p), dstArtY + (dy * 0.22 - 63) * (1 - p));
+        art.scale.set(fullScale * lerp(0.95, 1.32, p));
+        art.rotation = (lerp(17, -8, p) * Math.PI) / 180;
+        flashGfx.visible = true;
+        flashGfx.position.set(art.x, art.y);
+        flashGfx.alpha = Math.sin(p * Math.PI) * 0.85;
+        flashGfx.scale.set(lerp(0.8, 1.4, p));
+      } else if (t < 0.4) {
+        const p = (t - 0.27) / 0.13;
+        flashGfx.visible = false;
+        art.position.set(dstArtX, dstArtY);
+        art.scale.set(fullScale * lerp(1.32, 1.0, p));
+        art.rotation = (lerp(-8, 0, p) * Math.PI) / 180;
+      } else if (t < 0.84) {
+        const p = (t - 0.4) / 0.44;
+        art.position.set(dstArtX, dstArtY);
+        art.scale.set(fullScale * lerp(1.0, 1.08, p));
+        art.rotation = 0;
+        art.alpha = 1;
+      } else {
+        const p = (t - 0.84) / 0.16;
+        art.position.set(dstArtX, dstArtY - 23 * p);
+        art.scale.set(fullScale * lerp(1.08, 0.7, p));
+        art.alpha = 1 - p;
+      }
+
+      // 铭牌从左侧滑入并停顿淡出
+      if (t > 0.16) {
+        const bt = (t - 0.16) / 0.84;
+        if (bt < 0.2) {
+          const p = easeOutQuad(bt / 0.2);
+          banner.x = bannerX - 35 * (1 - p);
+          banner.alpha = p;
+        } else if (bt < 0.84) {
+          banner.x = bannerX;
+          banner.alpha = 1;
+        } else {
+          banner.alpha = 1 - (bt - 0.84) / 0.16;
+        }
+      }
+    });
+
+    this.arenaEngine.proc = null;
+    flashGfx.destroy();
+    art.destroy();
+    banner.destroy({ children: true });
+  }
+
+  /**
+   * 1:1 复刻 v14.2 `collectKeep()`：
+   * 每手结算后，未选中的新骰记住它们在八卦盘/存骰区的原始坐标，错峰高抛弧线飞入左下存骰槽！
+   */
+  private async collectKeepAnimated(prevPositions: Map<string, { x: number; y: number }>): Promise<void> {
+    const keepList = this.engine.battle.keep;
+    const movers: Array<{ die: Die; node: Container; sx: number; sy: number; ex: number; ey: number; fromTray: boolean }> = [];
+
+    for (let i = 0; i < keepList.length; i++) {
+      const die = keepList[i];
+      const src = prevPositions.get(die.id);
+      const dst = this.holdSlotRect(i);
+      if (!src) continue;
+      const dist = Math.hypot(src.x - dst.cx, src.y - dst.cy);
+      if (dist < 4) continue;
+      movers.push({
+        die: this.engine.visibleDie(die),
+        node: this.createDieNode(this.engine.visibleDie(die), 98, false, -1, false, false),
+        sx: src.x,
+        sy: src.y,
+        ex: dst.cx,
+        ey: dst.cy,
+        fromTray: src.x - dst.cx > 200,
+      });
+    }
+
+    if (!movers.length) return;
+
+    this.hiddenDieIds = new Set(movers.map((m) => m.die.id));
+    this.formulaOverride = '';
+    this.noteOverride = '存骰归位';
+    this.rebuild();
+
+    for (const m of movers) {
+      m.node.position.set(m.sx, m.sy);
+      this.motionLayer.addChild(m.node);
+    }
+
+    await Promise.all(
+      movers.map(
+        (m, idx) =>
+          new Promise<void>((resolve) => {
+            window.setTimeout(() => {
+              const dur = m.fromTray ? 540 : 350;
+              const lift = m.fromTray ? 50 : 14;
+              const tilt = m.fromTray ? -11 : 0;
+              void animateMs(dur, (t) => {
+                const e = easeInOutQuad(t);
+                const q = 1 - e;
+                const arcLift = lift * Math.sin(t * Math.PI);
+                m.node.position.set(m.ex + (m.sx - m.ex) * q, m.ey + (m.sy - m.ey) * q - arcLift);
+                m.node.rotation = ((tilt * Math.sin(t * Math.PI)) * Math.PI) / 180;
+                const sc = t < 0.42 ? lerp(1, 1.07, t / 0.42) : lerp(1.07, 1, (t - 0.42) / 0.58);
+                m.node.scale.set(sc);
+              }).then(resolve);
+            }, idx * 68);
+          }),
+      ),
+    );
+
+    soundEngine.sound(225, 0.09, 0.032, 0.45);
+    this.clearMotionDice();
+    this.hiddenDieIds.clear();
+    this.formulaOverride = null;
+    this.noteOverride = null;
+    if (this.engine.battle.pair && this.engine.run.charms.includes(6)) {
+      this.showToast('藏锋诀  下次出手总倍率 ×1.5', 2.0);
+    }
+  }
+
+  /** 1:1 复刻 v14.2 `stageClearCurtain()`：过关全屏黑幕 + 金钱袋逐点跳涨 + 18 颗金星！ */
+  private async playStageClearCurtain(coinsBefore: number): Promise<void> {
+    const r = this.engine.battle.receipt;
+    if (!r) return;
+    const st = this.engine.currentStage();
+    const nxt = stageAt(this.engine.battle.index + 1, this.engine.run.realm);
+    const gained = r.base + r.bonus + (r.bossBonus || 0);
+    const nextNote = st.stageNum === CLEAR_STAGE
+      ? '八重秘境尽破 · 问道圆满！'
+      : nxt.sceneId !== st.sceneId
+        ? `将入新境 · ${nxt.sceneName}`
+        : '';
+
+    this.curtainLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const root = new Container();
+    const bg = new Graphics();
+    bg.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x040a11, alpha: 0.95 });
+    const cx = STAGE_W * 0.5;
+    const cy = STAGE_H * 0.5;
+    bg.rect(cx - 210, cy - 128, 420, 3).fill({ color: 0xe6b458, alpha: 0.85 });
+    bg.rect(cx - 210, cy + 128, 420, 3).fill({ color: 0xe6b458, alpha: 0.85 });
+    root.addChild(bg);
+
+    const title = makeText(
+      st.stageNum === CLEAR_STAGE ? '问道圆满 · 试炼通关' : `第 ${st.stageNum} 局 · 驱邪成功`,
+      38,
+      0xffe6a1,
+      { bold: true, stroke: 0x452312 },
+    );
+    title.anchor.set(0.5);
+    title.position.set(cx, cy - 84);
+    const sub = makeText(`成功驱除 ${st.name}${nextNote ? `  ·  ${nextNote}` : ''}`, 19, 0x9bc4bc);
+    sub.anchor.set(0.5);
+    sub.position.set(cx, cy - 38);
+
+    // 金色铜钱袋面板
+    const purse = new Container();
+    purse.position.set(cx, cy + 22);
+    const pg = new Graphics();
+    drawStonePanel(pg, -152, -38, 304, 76, { fill: 0x162027, border: 0xe6b458 });
+    const coinSp = new Sprite(this.textures.bagua.coin);
+    coinSp.anchor.set(0.5);
+    coinSp.scale.set(1.7);
+    coinSp.position.set(-104, 0);
+    const numSp = new Sprite(
+      getChunkyTexture(String(coinsBefore), { scale: 4, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b' }),
+    );
+    numSp.anchor.set(1, 0.5);
+    numSp.position.set(22, 0);
+    const gainSp = new Sprite(
+      getChunkyTexture(`+${gained}`, { scale: 3, outline: '#0c3526', top: '#e4fff0', mid: '#7cf2bb', bot: '#2ea67a' }),
+    );
+    gainSp.anchor.set(0, 0.5);
+    gainSp.position.set(40, 0);
+    purse.addChild(pg, coinSp, numSp, gainSp);
+
+    const parts = [
+      `过关 +${r.base}`,
+      r.bonus ? `余血奖励 +${r.bonus}` : '',
+      r.bossBonus ? `鬼王悬赏 +${r.bossBonus}` : '',
+    ].filter(Boolean).join('     ');
+    const partTxt = makeText(parts, 18, 0xd6e4dc, { bold: true });
+    partTxt.anchor.set(0.5);
+    partTxt.position.set(cx, cy + 88);
+
+    root.addChild(title, sub, purse, partTxt);
+    root.alpha = 0;
+    this.curtainLayer.addChild(root);
+
+    await animateMs(220, (q) => { root.alpha = q; });
+    await delay(140);
+
+    const steps = Math.max(1, gained);
+    const stepMs = Math.max(36, Math.floor(340 / steps));
+    for (let i = 1; i <= steps; i++) {
+      numSp.texture = getChunkyTexture(String(coinsBefore + i), {
+        scale: 4, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b',
+      });
+      if (i === 1 || i === steps || i % 2 === 0) {
+        numSp.scale.set(1.22);
+        this.addSpring(numSp, 0.14, (q) => { numSp.scale.set(lerp(1.22, 1.0, q)); });
+        soundEngine.tick(Math.min(7, i), true);
+      }
+      await delay(stepMs);
+    }
+
+    this.addSpring(purse, 0.24, (q) => {
+      const sc = q < 0.35 ? lerp(1, 1.12, q / 0.35) : lerp(1.12, 1, (q - 0.35) / 0.65);
+      purse.scale.set(sc);
+    });
+    this.spawnStars(cx, cy + 22, 0xffd966, 20);
+    soundEngine.sample('charm', 0.38, 1.15);
+    await delay(460);
+
+    await animateMs(200, (q) => { root.alpha = 1 - q; });
+    this.curtainLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+  }
+
+  /**
+   * 1:1 复刻 v14.2 完整战斗演出序列：
+   * 1) 3 段分色牌型灯条（点数蓝 / 五行绿 / 复合金）逐项点亮弹跳
+   * 2) 赭黄古金 × 绛砂灰红无底板直燃双焰 + 炉火呼吸声 + 火星迸发 + 弹性跳动
+   * 3) 每颗计分骰带倾角弹性跳分 + `numGlow` 点数光罩 / `elGlow` 五行双光框 + 灵印触发
+   * 4) 符箓卷轴从左侧栏真实起飞进场
+   * 5) 左右双焰向中心飞撞合击 → 炸出 7 档鲜艳破框大数字 + 顶部招式横幅
+   * 6) 4/5/6 档触发逐级 3 档时停星盘 + 10 妖专属反击与音效
+   * 7) 回合末未选新骰高抛弧线飞回存骰槽 (`collectKeep`) / 过关购买点黑幕 (`stageClearCurtain`)
+   */
+  private async resolveHandAnimated(): Promise<void> {
+    this.busy = true;
+    this.cancelDrag();
+    const handSnapshot = this.engine.selectedDice();
+    const stBefore = this.engine.currentStage();
+    const enemyHpBefore = this.engine.battle.enemyHP;
+    const coinsBeforeCast = this.engine.run.coins;
+
+    // 捕获出手前存骰与新骰的精确屏幕中心（供回合末 `collectKeep` 弧线飞回用！）
+    const prevKeepPositions = new Map<string, { x: number; y: number }>();
+    this.engine.battle.keep.forEach((d, i) => {
+      const r = this.holdSlotRect(i);
+      prevKeepPositions.set(d.id, { x: r.cx, y: r.cy });
+    });
+    this.engine.battle.fresh.forEach((d, i) => {
+      const r = this.freshSlotRect(i);
+      prevKeepPositions.set(d.id, { x: r.cx, y: r.cy });
+    });
+
+    this.tallyActive = true;
+    this.tallyLayer.visible = true;
+    this.finalWrap.visible = false;
+    this.chipsFlame.target = 0; this.chipsFlame.cur = 0; this.chipsFlame.sparks = [];
+    this.multFlame.target = 0; this.multFlame.cur = 0; this.multFlame.sparks = [];
+    this.tallyShake = 0;
+    this.flameSoundLvl = 0;
+    this.chipsGrowScale = 1;
+    this.multGrowScale = 1;
+    const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
+    this.chipsWrap.position.set(midCx - 30, 620);
+    this.multWrap.position.set(midCx + 30, 620);
+    this.chipsWrap.alpha = 1;
+    this.multWrap.alpha = 1;
+    this.chipsWrap.scale.set(1);
+    this.multWrap.scale.set(1);
+    this.rebuild();
+
+    // 调用无头核心引擎计算本手结果
+    const outcome = this.engine.castSelectedHand(Date.now());
+    this.lastCast = outcome;
+    const r = outcome.score;
+
+    // 1. 顶部 3 段独立分色牌型灯条（初始暗淡，随计分推进逐段点亮弹跳！）
+    const hb = new Container();
+    const m = ZONES.middle;
+    const hbY = ZONES.table.y + 16;
+    const hbG = new Graphics();
+    drawStonePanel(hbG, m.x + 34, hbY, m.w - 68, 42, { fill: 0x121b21, border: 0x4b5e67, rivets: false, alpha: 0.92 });
+    const segW = (m.w - 68) / 3;
+    hbG.rect(m.x + 34 + segW, hbY + 11, 1.5, 20).fill({ color: 0x3c4e57 });
+    hbG.rect(m.x + 34 + segW * 2, hbY + 11, 1.5, 20).fill({ color: 0x3c4e57 });
+    hb.addChild(hbG);
+
+    const makeSeg = (idx: number, tag: string, val: string, litColor: number) => {
+      const box = new Container();
+      box.position.set(m.x + 34 + segW * (idx + 0.5), hbY + 21);
+      const t1 = makeText(tag, 14, 0x8ba8a8);
+      const t2 = makeText(val, 18, litColor, { bold: true });
+      const segGap = 10;
+      const tw = t1.width + segGap + t2.width;
+      t1.anchor.set(0, 0.5); t1.position.set(-tw * 0.5, 0);
+      t2.anchor.set(0, 0.5); t2.position.set(-tw * 0.5 + t1.width + segGap, 0);
+      box.addChild(t1, t2);
+      box.alpha = 0.34;
+      hb.addChild(box);
+      return box;
+    };
+    const segP = makeSeg(0, '点数', r.pScore || r.pMult ? r.pName : '散点', 0x9ce6fb);
+    const segE = makeSeg(1, '五行', r.eScore ? r.eName : '无', 0x95ecc1);
+    const segC = makeSeg(2, '复合', r.combo ? `+${r.bonus}倍` : '未达成', 0xf5d57d);
+    this.tableLayer.addChild(hb);
+
+    const lightSeg = (seg: Container, col: number) => {
+      seg.alpha = 1;
+      this.addSpring(seg, 0.24, (q) => {
+        seg.scale.set(q < 0.35 ? lerp(0.92, 1.15, q / 0.35) : lerp(1.15, 1.0, (q - 0.35) / 0.65));
+      });
+      this.spawnStars(seg.x, seg.y, col, 9);
+    };
+
+    const drawChips = (v: number) => {
+      const str = String(v);
+      const numSc = str.length >= 5 ? 3 : 4;
+      this.chipsFlame.cols = digitProfile(str);
+      this.chipsNumSp.texture = getChunkyTexture(str, {
+        scale: numSc, outline: '#2e1905', shadow: '#4d2b0b', depth: 3, top: '#fff6cf', mid: '#f2c65e', bot: '#c4852b',
+      });
+      this.chipsFlameSp.scale.set(numSc);
+      this.chipsFlameSp.position.set(6 * numSc, 0);
+      this.chipsGrowScale = 1 + 0.34 * clamp01(Math.pow(Math.max(0, v - 40) / 360, 0.72));
+      this.chipsInner.scale.set(this.chipsGrowScale);
+      this.chipsInner.position.set(0, 0);
+      this.chipsInner.rotation = 0;
+    };
+
+    const drawMult = (v: number) => {
+      const str = fmtMult(+v.toFixed(2));
+      const numSc = str.length >= 5 ? 3 : 4;
+      this.multFlame.cols = digitProfile(str);
+      this.multNumSp.texture = getChunkyTexture(str, {
+        scale: numSc, outline: '#330a0a', shadow: '#571414', depth: 3, top: '#ffe4d4', mid: '#e66855', bot: '#b0332e',
+      });
+      this.multFlameSp.scale.set(numSc);
+      this.multFlameSp.position.set(-6 * numSc, 0);
+      this.multGrowScale = 1 + 0.36 * clamp01(Math.pow(Math.max(0, v - 4) / 36, 0.72));
+      this.multInner.scale.set(this.multGrowScale);
+      this.multInner.position.set(0, 0);
+      this.multInner.rotation = 0;
+    };
+
+    const bumpSlab = (which: 'chips' | 'mult', tiltDeg: number, big = false) => {
+      const box = which === 'chips' ? this.chipsInner : this.multInner;
+      const base = which === 'chips' ? this.chipsGrowScale : this.multGrowScale;
+      const sx = big ? 1.44 : 1.28;
+      const sy = big ? 1.5 : 1.34;
+      const dy = big ? -10 : -7;
+      const ang = ((big ? tiltDeg * 1.7 : tiltDeg * 1.3) * Math.PI) / 180;
+      burstFlameSparks(which === 'chips' ? this.chipsFlame : this.multFlame, big ? 8 : 4);
+      this.addSpring(box, big ? 0.31 : 0.25, (q) => {
+        if (q < 0.28) {
+          const p = q / 0.28;
+          box.scale.set(base * lerp(1, sx, p), base * lerp(1, sy, p));
+          box.y = dy * p;
+          box.rotation = ang * p;
+        } else if (q < 0.68) {
+          const p = (q - 0.28) / 0.4;
+          box.scale.set(base * lerp(sx, 0.93, p), base * lerp(sy, 0.95, p));
+          box.y = lerp(dy, 2, p);
+          box.rotation = lerp(ang, -ang * 0.35, p);
+        } else {
+          const p = (q - 0.68) / 0.32;
+          box.scale.set(base * lerp(0.93, 1, p), base * lerp(0.95, 1, p));
+          box.y = lerp(2, 0, p);
+          box.rotation = lerp(-ang * 0.35, 0, p);
+        }
+      });
+    };
+
+    let curChips = 0;
+    let curMult = 0;
+    let seq = 0;
+    const syncHeat = () => {
+      const est = curChips * curMult;
+      const byScore = est < 350 ? 0 : clamp01(0.22 + ((est - 350) / 1650) * 0.78);
+      const byKill = enemyHpBefore > 0 && est >= enemyHpBefore * 0.65
+        ? 0.52 + 0.48 * clamp01((est - enemyHpBefore * 0.65) / (enemyHpBefore * 0.4))
+        : 0;
+      const heat = clamp01(Math.max(byScore, byKill));
+      this.chipsFlame.target = heat;
+      this.multFlame.target = heat;
+      const lvl = heat >= 0.85 ? 3 : heat >= 0.5 ? 2 : heat > 0.1 ? 1 : 0;
+      if (lvl > this.flameSoundLvl) {
+        this.flameSoundLvl = lvl;
+        soundEngine.playFlameSfx(lvl);
+      }
+      soundEngine.syncFireLoop(heat);
+      this.tallyShake = est >= 4500 ? 3 : est >= 1800 ? 2 : est >= 750 ? 1 : 0;
+    };
+
+    drawChips(0);
+    drawMult(0);
+    await delay(160);
+
+    // 1. 牌型基础点数与倍率入框
+    if (r.pScore || r.pMult) {
+      lightSeg(segP, 0x9ce6fb);
+      curChips += r.pScore; curMult += r.pMult;
+      drawChips(curChips); drawMult(curMult);
+      bumpSlab('chips', -5, r.pScore >= 40);
+      bumpSlab('mult', 5, r.pMult >= 6);
+      syncHeat();
+      this.spawnStars(this.chipsWrap.x - 36, 620, 0xebd07c, 8);
+      this.spawnStars(this.multWrap.x + 36, 620, 0xde8d59, 8);
+      soundEngine.tick(seq++, false);
+      await delay(290);
+    }
+    if (r.eScore || r.eMult) {
+      lightSeg(segE, 0x95ecc1);
+      curChips += r.eScore; curMult += r.eMult;
+      drawChips(curChips); drawMult(curMult);
+      bumpSlab('chips', -5, r.eScore >= 40);
+      bumpSlab('mult', 5, r.eMult >= 6);
+      syncHeat();
+      this.spawnStars(this.chipsWrap.x - 36, 620, 0x8ff5bd, 8);
+      this.spawnStars(this.multWrap.x + 36, 620, 0xde8d59, 8);
+      soundEngine.tick(seq++, true);
+      await delay(290);
+    }
+    if (r.bonus) {
+      lightSeg(segC, 0xffe287);
+      curMult += r.bonus;
+      drawMult(curMult);
+      bumpSlab('mult', 5, true);
+      syncHeat();
+      this.spawnStars(this.multWrap.x + 36, 620, 0xffe287, 14);
+      soundEngine.tick(seq++, true);
+      await delay(260);
+    }
+
+    // 2. 参与计分的骰子逐颗带倾角弹性跳分（点亮 numGlow / elGlow）
+    const nCnt = (n: number) => handSnapshot.filter((o) => o.n === n).length;
+    const eCnt = (el: ElementType) => handSnapshot.filter((o) => o.el === el).length;
+    this.castDiceNodes.forEach((item, idx) => {
+      item.node.alpha = r.pipIndices.includes(idx) ? 1 : 0.45;
+    });
+    await delay(90);
+
+    for (const i of r.pipIndices) {
+      const d = handSnapshot[i];
+      const item = this.castDiceNodes[i];
+      if (!d || !item) continue;
+      const inP = r.pName === '顺子' ? true : r.pName === '散点' ? !r.eScore : nCnt(d.n) >= 2;
+      const inE = r.eScore > 0 && (['五行齐全', '属性三带二'].includes(r.eName) || eCnt(d.el) >= 3);
+      const tilt = ((seq % 2 ? 1 : -1) * (4 + Math.random() * 3) * Math.PI) / 180;
+
+      const shine = item.node.getChildByLabel('shine');
+      const resin = item.node.getChildByLabel('resin') as Sprite | null;
+      const elRing = item.node.getChildByLabel('elRing');
+      if (shine && (inP || !inE)) {
+        shine.visible = true;
+        shine.alpha = 1;
+        if (resin) resin.tint = 0xccc4b4;
+      }
+      if (elRing && inE) elRing.visible = true;
+
+      // 338ms 弹性倾斜跳跃动画
+      const baseY = item.cy;
+      this.addSpring(item.node, 0.34, (q) => {
+        if (q < 0.26) {
+          const p = q / 0.26;
+          item.node.y = baseY - 16 * p;
+          item.node.scale.set(lerp(1, 1.15, p));
+          item.node.rotation = tilt * p;
+        } else if (q < 0.64) {
+          const p = (q - 0.26) / 0.38;
+          item.node.y = baseY + lerp(-16, 3, p);
+          item.node.scale.set(lerp(1.15, 0.97, p));
+          item.node.rotation = tilt * (1 - p);
+        } else {
+          const p = (q - 0.64) / 0.36;
+          item.node.y = baseY + lerp(3, 0, p);
+          item.node.scale.set(lerp(0.97, 1, p));
+          item.node.rotation = 0;
+        }
+      });
+
+      curChips += d.n;
+      drawChips(curChips);
+      bumpSlab('chips', -3.5, false);
+      syncHeat();
+
+      const gemCol = ELEM_COLORS[d.el];
+      const pop = new Container();
+      const pSp = new Sprite(
+        getChunkyTexture(
+          `+${d.n}`,
+          inE && !inP
+            ? { scale: 3, outline: '#0a2420', shadow: '#143d36', top: '#ffffff', mid: gemCol.hex, bot: gemCol.hex }
+            : { scale: 3, outline: '#331b05', shadow: '#59300a', top: '#fffbe0', mid: '#f7cf68', bot: '#c98828' },
+        ),
+      );
+      pSp.anchor.set(0.5);
+      pop.addChild(pSp);
+      this.spawnPop(pop, item.cx, item.cy - 54, 0.56, -42, 1.24);
+      this.spawnStars(item.cx, item.cy, inE && !inP ? gemCol.gem : 0xf5cc62, 9);
+      soundEngine.tick(seq++, inE && !inP);
+      await delay(Math.max(125, 200 - seq * 8));
+
+      const mb = r.dieBonuses[i];
+      if (mb) {
+        if (mb.addChips) { curChips += mb.addChips; drawChips(curChips); bumpSlab('chips', -4, false); }
+        if (mb.addMult) curMult = +(curMult + mb.addMult).toFixed(4);
+        if (mb.xMult > 1) curMult = +(curMult * mb.xMult).toFixed(4);
+        drawMult(curMult);
+        bumpSlab('mult', mb.xMult > 1 ? 5.5 : 4, mb.xMult > 1);
+        syncHeat();
+        const mTxt = [mb.addChips ? `+${mb.addChips}` : '', mb.addMult ? `+${mb.addMult}` : '', mb.xMult > 1 ? `×${fmtMult(mb.xMult)}` : ''].filter(Boolean).join(' ');
+        const mp = new Container();
+        const mSp = new Sprite(getChunkyTexture(mTxt || '+2', { scale: 3, outline: '#3b0909', shadow: '#631212', top: '#fff5e8', mid: '#ff866b', bot: '#cc362b' }));
+        mSp.anchor.set(0.5);
+        mp.addChild(mSp);
+        this.spawnPop(mp, item.cx, item.cy - 68, 0.58, -46, 1.28);
+        this.spawnStars(item.cx, item.cy, 0xff7c63, mb.xMult > 1 ? 15 : 9);
+        soundEngine.tick(seq++, true);
+        await delay(180);
+      }
+    }
+
+    await delay(150);
+    this.castDiceNodes.forEach((item) => { item.node.alpha = 1; });
+
+    // 3. 符箓按序从左侧栏真实起飞进场！
+    for (let idx = 0; idx < r.effects.length; idx++) {
+      const ef = r.effects[idx];
+      const visual = this.evokeCharmAnimation(ef.id, ef.label, ef.xMult > 1, idx, ef.name);
+      if (ef.addChips) {
+        curChips += ef.addChips;
+        drawChips(curChips);
+        bumpSlab('chips', -5, ef.addChips >= 40);
+      }
+      if (ef.addMult || ef.xMult > 1) {
+        if (ef.addMult) curMult = +(curMult + ef.addMult).toFixed(4);
+        if (ef.xMult > 1) curMult = +(curMult * ef.xMult).toFixed(4);
+        drawMult(curMult);
+        bumpSlab('mult', ef.xMult > 1 ? 6 : 5, ef.xMult > 1 || ef.addMult >= 6);
+        if (ef.xMult > 1) this.spawnStars(this.multWrap.x + 36, 620, 0xf0a46e, 16);
+      }
+      syncHeat();
+      await visual;
+    }
+
+    // 4. 左右双焰向中央撞击合并 → 破框炸出 7 档结算大数字！
+    this.tallyShake = 0;
+    await animateMs(310, (q) => {
+      const p = q < 0.62 ? q / 0.62 : 1 - (q - 0.62) / 0.38;
+      this.chipsWrap.position.set(midCx - 30 + 62 * p, 620 - 14 * p);
+      this.multWrap.position.set(midCx + 30 - 62 * p, 620 - 14 * p);
+      this.chipsWrap.scale.set(lerp(1, 0.72, p));
+      this.multWrap.scale.set(lerp(1, 0.72, p));
+      this.chipsWrap.alpha = lerp(1, 0.28, p);
+      this.multWrap.alpha = lerp(1, 0.28, p);
+    });
+    this.chipsWrap.position.set(midCx - 30, 620);
+    this.multWrap.position.set(midCx + 30, 620);
+    this.chipsWrap.scale.set(1);
+    this.multWrap.scale.set(1);
+    this.chipsWrap.alpha = 1;
+    this.multWrap.alpha = 1;
+
+    hb.alpha = 0;
+    const tier = powerOf(r.total);
+    const tCfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
+    this.showFinalDamageBanner(r.total, tier);
+    this.showCastBanner(tier);
+    this.buildArenaHudOnly();
+    soundEngine.sound(216, 0.28, 0.091, 0.32);
+    soundEngine.sound(1380, 0.38, 0.032, 0.92);
+    soundEngine.sound(2400, 0.12, 0.085, 0.8, 0, 'noise');
+    if (tCfg.flame > 0) {
+      soundEngine.playFlameSfx(Math.min(3, Math.max(1, tier - 1)));
+      soundEngine.syncFireLoop(tCfg.flame);
+      if (tier >= 2) {
+        soundEngine.sound(390 + tier * 35, 0.18, 0.18, 0.23, 0, 'noise');
+        soundEngine.sound(147 + tier * 12, 0.31, 0.09, 0.28);
+      }
+    }
+    await delay(315);
+
+    // 5. 后 3 档逐级太虚止时 / 九天剑域 / 万剑归墟时停！
+    if (tier >= 4) {
+      const dur = [1150, 1360, 1580][tier - 4] ?? 1150;
+      this.arenaEngine.still = { start: performance.now(), duration: dur, tier };
+      soundEngine.playStillStart(tier, dur);
+      await delay(dur);
+      this.arenaEngine.pausedMs += dur;
+      this.arenaEngine.still = null;
+    }
+
+    // 6. 发动 7 档剑阵攻击与怪物受击大数字 + 10 妖各自专属反击与音效
+    this.arenaEngine.action = {
+      start: performance.now(),
+      counter: !outcome.enemyKilled,
+      tier,
+      foeId: stBefore.foeId,
+    };
+    soundEngine.attackHit(tier);
+    await delay(469);
+
+    soundEngine.sound(180, 0.2, 0.07, 0.26);
+    soundEngine.sound(980, 0.15, 0.12, 1, 0, 'noise');
+    this.syncArenaMeta();
+    this.buildArenaHudOnly();
+    this.showHitDamageNumber(r.total, tier);
+    this.spawnStars(ZONES.arena.x + ZONES.arena.w * 0.8, 220, tCfg.pBd, 22 + tier * 6);
+
+    if (outcome.score.bossReduced) this.showToast(`⚠ ${outcome.score.bossReduced}`, 2.5);
+    else if (outcome.events.length) this.showToast(outcome.events[0], 2.5);
+
+    if (!outcome.enemyKilled) {
+      await delay(630);
+      this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
+      soundEngine.counterSfx(stBefore.foeId);
+      this.buildArenaHudOnly();
+      this.showCounterText(`${stBefore.move}  −${fmtHp(outcome.playerDamageHalf)} 血`);
+      await delay(495);
+    } else {
+      await delay(610);
+    }
+
+    // 收尾复位火焰与横幅
+    this.arenaEngine.action = null;
+    this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.hitBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.tallyActive = false;
+    this.tallyLayer.visible = false;
+    this.finalWrap.visible = false;
+    this.tallyShake = 0;
+    this.chipsFlame.target = 0;
+    this.multFlame.target = 0;
+    this.finalFlame.target = 0;
+    soundEngine.stopFireLoop();
+
+    // 7. 未结束则播「未选新骰高抛弧线飞回存骰槽」(`collectKeep`)；过关则播「黑幕买点跳涨过幕」(`stageClearCurtain`)！
+    if (!outcome.enemyKilled && !outcome.playerLost) {
+      await this.collectKeepAnimated(prevKeepPositions);
+    } else if (outcome.enemyKilled) {
+      soundEngine.sample('charm', 0.32, 0.75);
+      soundEngine.sound(900, 0.14, 0.05, 0.82, 0, 'noise');
+      await this.playStageClearCurtain(coinsBeforeCast);
+      this.modal = 'result';
+    } else {
+      soundEngine.sound(128, 0.46, 0.13, 0.21);
+      soundEngine.sound(220, 0.17, 0.19, 0.45, 0.07, 'noise');
+      this.modal = 'result';
+    }
+
+    this.busy = false;
+    this.rebuild();
+  }
+
+  private buildArenaHudOnly(): void {
+    this.arenaHudLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.buildArenaHud();
+  }
+
+  private showFinalDamageBanner(total: number, tier: number): void {
+    const cfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
+    this.finalWrap.removeChildren().forEach((c) => {
+      if (c !== this.finalFlameSp) c.destroy({ children: true });
+    });
+
+    const formatted = Math.round(total).toLocaleString('en-US');
+    const sc = formatted.length >= 7 ? 4 : 5;
+    this.finalFlame.pal = cfg.pal;
+    this.finalFlame.cols = digitProfile(formatted);
+    this.finalFlame.target = cfg.flame;
+    this.finalFlame.cur = cfg.flame * 0.78;
+    this.finalFlameSp.scale.set(sc);
+    this.finalFlameSp.position.set(0, -14);
+    this.finalFlameSp.visible = cfg.flame > 0;
+    this.finalWrap.addChild(this.finalFlameSp);
+
+    const numSp = new Sprite(
+      getChunkyTexture(formatted, { scale: sc, gap: 1, outline: cfg.out, shadow: cfg.sh, depth: 3, top: cfg.top, mid: cfg.mid, bot: cfg.bot }),
+    );
+    numSp.anchor.set(0.5);
+    numSp.position.set(0, -14);
+    this.finalWrap.addChild(numSp);
+
+    const pillW = 144;
+    const pillH = 26;
+    const pg = new Graphics();
+    pg.rect(-pillW * 0.5, 18, pillW, pillH).fill({ color: cfg.pBg });
+    pg.rect(-pillW * 0.5, 18, pillW, pillH).stroke({ color: cfg.pBd, width: 2 });
+    const pt = makeText(`◆ ${SPELLS[tier] || '飞剑'} ◆`, 14, cfg.pFg, { bold: true });
+    pt.anchor.set(0.5);
+    pt.position.set(0, 31);
+    this.finalWrap.addChild(pg, pt);
+
+    this.finalWrap.visible = true;
+    this.finalWrap.alpha = 0;
+    this.addSpring(this.finalWrap, 0.52, (q) => {
+      if (q < 0.2) {
+        const p = q / 0.2;
+        this.finalWrap.alpha = p;
+        this.finalWrap.scale.set(lerp(1.75, 0.92, p));
+        this.finalWrap.rotation = (lerp(-5, 2, p) * Math.PI) / 180;
+      } else if (q < 0.6) {
+        const p = (q - 0.2) / 0.4;
+        this.finalWrap.alpha = 1;
+        this.finalWrap.scale.set(lerp(0.92, 1.06, p));
+        this.finalWrap.rotation = (lerp(2, -1, p) * Math.PI) / 180;
+      } else {
+        const p = (q - 0.6) / 0.4;
+        this.finalWrap.scale.set(lerp(1.06, 0.96, p));
+        this.finalWrap.rotation = (lerp(-1, 0, p) * Math.PI) / 180;
+      }
+    });
+  }
+
+  private showCastBanner(tier: number): void {
+    const cfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
+    const a = ZONES.arena;
+    this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const cx = a.x + a.w * 0.5;
+    const cy = a.y + 42;
+    const bw = 320;
+    const bh = 50;
+    const wrap = new Container();
+    wrap.position.set(cx, cy);
+    const bg = new Graphics();
+    bg.rect(-bw * 0.5, -bh * 0.5, bw, bh).fill({ color: cfg.pBg, alpha: 0.94 });
+    bg.rect(-bw * 0.5, -bh * 0.5, bw, 2).fill({ color: cfg.pBd });
+    bg.rect(-bw * 0.5, bh * 0.5 - 3, bw, 3).fill({ color: cfg.pBd });
+    wrap.addChild(bg);
+
+    const stillTag = STILL_TAGS[tier] ? `  [${STILL_TAGS[tier]}]` : '';
+    const txt = makeText(`◆  ${SPELLS[tier]}${stillTag}  ◆`, 24, cfg.top, { bold: true, stroke: 0x091015 });
+    txt.anchor.set(0.5);
+    wrap.addChild(txt);
+    this.castBanner.addChild(wrap);
+
+    this.addSpring(wrap, 0.22, (q) => {
+      wrap.alpha = Math.min(1, q * 2);
+      wrap.scale.set(q < 0.62 ? lerp(0.72, 1.1, q / 0.62) : lerp(1.1, 1.0, (q - 0.62) / 0.38));
+    });
+  }
+
+  private showHitDamageNumber(total: number, tier: number): void {
+    const cfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
+    const a = ZONES.arena;
+    this.hitBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const str = '-' + Math.round(total).toLocaleString('en-US');
+    const sp = new Sprite(
+      getChunkyTexture(str, { scale: str.length >= 7 ? 4 : 5, gap: 1, outline: cfg.out, shadow: cfg.sh, depth: 3, top: cfg.top, mid: cfg.mid, bot: cfg.bot }),
+    );
+    sp.anchor.set(0.5);
+    const baseY = a.y + 186;
+    sp.position.set(a.x + a.w * 0.5, baseY);
+    this.hitBanner.addChild(sp);
+
+    this.addSpring(sp, 0.42, (q) => {
+      if (q < 0.24) {
+        const p = q / 0.24;
+        sp.alpha = p;
+        sp.scale.set(lerp(1.75, 0.92, p));
+        sp.y = baseY + lerp(8, -4, p);
+      } else if (q < 0.56) {
+        const p = (q - 0.24) / 0.32;
+        sp.alpha = 1;
+        sp.scale.set(lerp(0.92, 1.05, p));
+        sp.y = baseY + lerp(-4, 0, p);
+      } else {
+        const p = (q - 0.56) / 0.44;
+        sp.scale.set(lerp(1.05, 1.0, p));
+        sp.y = baseY;
+      }
+    });
+  }
+
+  private showCounterText(msg: string): void {
+    const a = ZONES.arena;
+    this.hitBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const t = makeText(msg, 30, 0xffab83, { bold: true, stroke: 0x2b0c0c });
+    t.anchor.set(0.5);
+    t.position.set(a.x + a.w * 0.5, a.y + 186);
+    this.hitBanner.addChild(t);
+  }
+}

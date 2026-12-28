@@ -1,0 +1,2690 @@
+import { Container, Graphics, Sprite } from 'pixi.js';
+import type { CastOutcome, GameEngine } from '../core/engine';
+import type { GameTextures } from './assets';
+import { dieKey } from './assets';
+import {
+  CHARMS,
+  CLEAR_STAGE,
+  ELEMENTS,
+  ELEM,
+  GRADES,
+  POINT,
+  RELICS,
+  SCROLLS,
+  boosted,
+  effectiveLuck,
+  effectiveResist,
+  fmtHp,
+  fmtMult,
+  healCost,
+  nextSlotCost,
+  runPool,
+  sellValue,
+  transformDice,
+} from '../core/rules';
+import { getCharacter } from '../core/characters';
+import { getDifficulty } from '../core/difficulties';
+import { saveProfile } from '../core/save';
+import type { Die, ElementType } from '../core/types';
+import { STAGE_H, STAGE_W, ZONES } from './layout';
+import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
+import { getChunkyTexture } from './pixelArt';
+import { soundEngine } from '../audio/sound';
+
+export type BattleModalType =
+  | null
+  | 'opening'
+  | 'shop'
+  | 'shop_info'
+  | 'shop_pool'
+  | 'guide'
+  | 'details'
+  | 'charm_info'
+  | 'bag_info'
+  | 'wash_confirm'
+  | 'low_pool'
+  | 'tutorial'
+  | 'settings'
+  | 'result'
+  | 'relic_cast'
+  | 'refine_pick';
+
+export type DetailsTab = 'log' | 'table' | 'items' | 'rules';
+
+export interface ShopInspectTarget {
+  kind: 'charm' | 'scroll' | 'relic';
+  offerIndex?: number;
+  ownedSlot?: number | 'owned';
+}
+
+export interface ModalHost {
+  engine: GameEngine;
+  textures: GameTextures;
+  lastCast: CastOutcome | null;
+  detailsTab: DetailsTab;
+  tutorialStep: number;
+  inspectCharmId: number | null;
+  shopInspect: ShopInspectTarget | null;
+  pendingRefineIdx: number | null;
+  pendingRefineN: number | null;
+  pendingReplaceOfferIdx: number | null;
+  relicTargets: string[];
+  relicParam: number | ElementType | undefined;
+  setModal: (m: BattleModalType) => void;
+  setDetailsTab: (tab: DetailsTab) => void;
+  setTutorialStep: (step: number) => void;
+  onTutorialDone: () => void;
+  setInspectCharmId: (id: number | null) => void;
+  setShopInspect: (t: ShopInspectTarget | null) => void;
+  setPendingRefineIdx: (idx: number | null) => void;
+  setPendingRefineN: (n: number | null) => void;
+  setPendingReplaceOfferIdx: (idx: number | null) => void;
+  setRelicTargets: (ids: string[]) => void;
+  setRelicParam: (p: number | ElementType | undefined) => void;
+  showToast: (msg: string, sec?: number) => void;
+  rebuild: () => void;
+  onAdvanceStage: () => void;
+  onConfirmWash: () => void;
+  onBackHall: () => void;
+}
+
+const TUT_KEY = 'toushai_webgl_tut_v1';
+export function hasSeenTutorial(): boolean {
+  try {
+    return window.localStorage.getItem(TUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+export function markTutorialSeen(): void {
+  try {
+    window.localStorage.setItem(TUT_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** 1:1 复刻 v14.2 13 种牌型真实像素骰面样本（散点 5 颗全参与！） */
+const EXAMPLES: Record<string, { dice: Array<[ElementType, number]>; activeCount: number; isPoint: boolean }> = {
+  五同点: { dice: [['金', 4], ['木', 4], ['水', 4], ['火', 4], ['土', 4]], activeCount: 5, isPoint: true },
+  四同点: { dice: [['金', 6], ['木', 6], ['水', 6], ['火', 6], ['土', 2]], activeCount: 4, isPoint: true },
+  三带二: { dice: [['金', 3], ['水', 3], ['土', 3], ['木', 5], ['火', 5]], activeCount: 5, isPoint: true },
+  顺子: { dice: [['水', 1], ['土', 2], ['木', 3], ['金', 4], ['火', 5]], activeCount: 5, isPoint: true },
+  三同点: { dice: [['金', 2], ['火', 2], ['土', 2], ['木', 4], ['水', 6]], activeCount: 3, isPoint: true },
+  两对: { dice: [['木', 1], ['土', 1], ['水', 5], ['金', 5], ['火', 3]], activeCount: 4, isPoint: true },
+  一对: { dice: [['火', 6], ['水', 6], ['土', 1], ['木', 3], ['金', 4]], activeCount: 2, isPoint: true },
+  散点: { dice: [['金', 1], ['金', 2], ['木', 3], ['木', 5], ['水', 6]], activeCount: 5, isPoint: true },
+  五同属性: { dice: [['水', 1], ['水', 2], ['水', 3], ['水', 4], ['水', 5]], activeCount: 5, isPoint: false },
+  四同属性: { dice: [['木', 1], ['木', 3], ['木', 4], ['木', 6], ['金', 1]], activeCount: 4, isPoint: false },
+  属性三带二: { dice: [['土', 1], ['土', 2], ['土', 5], ['火', 2], ['火', 4]], activeCount: 5, isPoint: false },
+  五行齐全: { dice: [['金', 5], ['木', 3], ['水', 6], ['火', 2], ['土', 5]], activeCount: 5, isPoint: false },
+  三同属性: { dice: [['火', 1], ['火', 4], ['火', 6], ['金', 2], ['木', 2]], activeCount: 3, isPoint: false },
+};
+
+const POINT_ORDER = ['五同点', '四同点', '三带二', '顺子', '三同点', '两对', '一对', '散点'];
+const ELEM_ORDER = ['五同属性', '四同属性', '属性三带二', '五行齐全', '三同属性'];
+
+/** 构造真实像素小骰（支持 3 种原版视觉态：color 彩色 / plain 真灰阶去色 / muted 暗灰不参与 + 灵印角标） */
+export function makeMiniDie(
+  textures: GameTextures,
+  el: ElementType,
+  n: number,
+  opts?: { tone?: 'color' | 'plain' | 'muted'; size?: number; mark?: string },
+): Container {
+  const tone = opts?.tone ?? 'color';
+  const size = opts?.size ?? 38;
+  const k = dieKey(el, n);
+  const tex = tone === 'muted' ? textures.diceMuted[k] : tone === 'plain' ? textures.dicePlain[k] : textures.dice[k];
+
+  const c = new Container();
+  const sh = new Graphics();
+  sh.rect(0, 3, size, Math.round(size * 1.04)).fill({ color: 0x07151e, alpha: tone === 'muted' ? 0.25 : 0.6 });
+  c.addChild(sh);
+
+  const sp = new Sprite(tex);
+  sp.scale.set(size / Math.max(1, tex.width));
+  c.addChild(sp);
+
+  if (opts?.mark) {
+    const mk = opts.mark === '强术' ? '术' : opts.mark;
+    const bgCol = mk === '仙' ? 0x8c2818 : mk === '玄' ? 0x12594a : 0x583b77;
+    const bdCol = mk === '仙' ? 0xffd966 : mk === '玄' ? 0x7cf5bc : 0xf5ce81;
+    const mg = new Graphics();
+    mg.rect(size - 16, -5, 19, 17).fill({ color: bgCol });
+    mg.rect(size - 16, -5, 19, 17).stroke({ color: bdCol, width: 1.5 });
+    const mt = makeText(mk, 11, 0xfff4c4, { bold: true });
+    mt.anchor.set(0.5);
+    mt.position.set(size - 6.5, 3.5);
+    c.addChild(mg, mt);
+  }
+  return c;
+}
+
+/** 构造一条水平居中对齐的牌型/法术示例行（1:1 复刻 v14.2 `handDemoHTML` / `charmDemoHTML` / `relicSpellDemoHTML`） */
+function makeDemoRow(
+  textures: GameTextures,
+  tag: string,
+  items: Array<
+    | { type: 'die'; el: ElementType; n: number; tone?: 'color' | 'plain' | 'muted'; mark?: string }
+    | { type: 'arrow'; text: string }
+  >,
+  dieSize = 36,
+): Container {
+  const row = new Container();
+  let x = 0;
+
+  const tgTxt = makeText(tag, 15, 0xffe09c, { bold: true });
+  const tgW = tgTxt.width + 18;
+  const tgG = new Graphics();
+  tgG.rect(0, 4, tgW, 28).fill({ color: 0x16313c });
+  tgG.rect(0, 4, tgW, 28).stroke({ color: 0x6b5b3d, width: 1.5 });
+  tgTxt.position.set(9, 8);
+  row.addChild(tgG, tgTxt);
+  x += tgW + 12;
+
+  for (const it of items) {
+    if (it.type === 'arrow') {
+      const ar = makeText(it.text, 19, 0xffd978, { bold: true });
+      ar.position.set(x + 2, 6);
+      row.addChild(ar);
+      x += ar.width + 10;
+    } else {
+      const d = makeMiniDie(textures, it.el, it.n, { tone: it.tone, size: dieSize, mark: it.mark });
+      d.position.set(x, 0);
+      row.addChild(d);
+      x += dieSize + 7;
+    }
+  }
+  return row;
+}
+
+function makeHandDemoRow(textures: GameTextures, handKey: string, dieSize = 36): Container | null {
+  const ex = EXAMPLES[handKey];
+  if (!ex) return null;
+  const items = ex.dice.map(([el, n], i) => ({
+    type: 'die' as const,
+    el,
+    n,
+    tone: (i >= ex.activeCount ? 'muted' : ex.isPoint ? 'plain' : 'color') as 'color' | 'plain' | 'muted',
+  }));
+  return makeDemoRow(textures, handKey, items, dieSize);
+}
+
+function buildCharmDemoRows(textures: GameTextures, charmId: number): Container[] {
+  const rows: Container[] = [];
+  const pushHand = (k: string) => { const r = makeHandDemoRow(textures, k); if (r) rows.push(r); };
+  switch (charmId) {
+    case 0: pushHand('一对'); pushHand('两对'); break;
+    case 1: pushHand('三同点'); pushHand('四同点'); break;
+    case 2: pushHand('五行齐全'); break;
+    case 4:
+      pushHand('顺子');
+      rows.push(makeDemoRow(textures, '顺子+五行齐全', [
+        { type: 'die', el: '金', n: 1 }, { type: 'die', el: '木', n: 2 }, { type: 'die', el: '水', n: 3 }, { type: 'die', el: '火', n: 4 }, { type: 'die', el: '土', n: 5 },
+      ]));
+      break;
+    case 5: pushHand('五同属性'); break;
+    case 8:
+      rows.push(makeDemoRow(textures, '五点互异', [
+        { type: 'die', el: '金', n: 1, tone: 'plain' }, { type: 'die', el: '木', n: 2, tone: 'plain' },
+        { type: 'die', el: '水', n: 3, tone: 'plain' }, { type: 'die', el: '火', n: 4, tone: 'plain' },
+        { type: 'die', el: '土', n: 6, tone: 'plain' }, { type: 'arrow', text: '➔ 顺子' },
+      ]));
+      break;
+    case 10:
+      rows.push(makeDemoRow(textures, '高点加伤', [
+        { type: 'die', el: '金', n: 5, tone: 'plain' }, { type: 'die', el: '火', n: 6, tone: 'plain' },
+        { type: 'die', el: '水', n: 5, tone: 'plain' }, { type: 'die', el: '木', n: 6, tone: 'plain' },
+      ]));
+      break;
+    case 12: pushHand('两对'); break;
+    case 13:
+      rows.push(makeDemoRow(textures, '全奇 / 全偶', [
+        { type: 'die', el: '金', n: 1, tone: 'plain' }, { type: 'die', el: '木', n: 3, tone: 'plain' },
+        { type: 'die', el: '水', n: 5, tone: 'plain' }, { type: 'die', el: '火', n: 1, tone: 'plain' }, { type: 'die', el: '土', n: 3, tone: 'plain' },
+      ]));
+      break;
+    case 14: pushHand('属性三带二'); pushHand('四同属性'); break;
+    case 15: pushHand('三带二'); pushHand('四同点'); break;
+    case 16:
+      rows.push(makeDemoRow(textures, '两对转化', [
+        { type: 'die', el: '木', n: 1, tone: 'plain' }, { type: 'die', el: '土', n: 1, tone: 'plain' },
+        { type: 'die', el: '水', n: 5, tone: 'plain' }, { type: 'die', el: '金', n: 5, tone: 'plain' },
+        { type: 'die', el: '火', n: 3, tone: 'muted' }, { type: 'arrow', text: '➔ 三带二' },
+      ]));
+      break;
+    case 17:
+      rows.push(makeDemoRow(textures, '四同转化', [
+        { type: 'die', el: '木', n: 1 }, { type: 'die', el: '木', n: 3 }, { type: 'die', el: '木', n: 4 }, { type: 'die', el: '木', n: 6 },
+        { type: 'die', el: '金', n: 1, tone: 'muted' }, { type: 'arrow', text: '➔ 五同属性' },
+      ]));
+      break;
+    default: break;
+  }
+  return rows;
+}
+
+function buildRelicDemoRow(textures: GameTextures, relicId: number): Container | null {
+  switch (relicId) {
+    case 0:
+      return makeDemoRow(textures, '复制点数', [
+        { type: 'die', el: '金', n: 2, tone: 'plain' }, { type: 'die', el: '火', n: 6, tone: 'plain' },
+        { type: 'arrow', text: '➔' },
+        { type: 'die', el: '金', n: 6, tone: 'plain', mark: '玄' }, { type: 'die', el: '火', n: 6, tone: 'plain' },
+      ]);
+    case 1:
+      return makeDemoRow(textures, '翻转点数', [
+        { type: 'die', el: '金', n: 1, tone: 'plain' }, { type: 'arrow', text: '↔' }, { type: 'die', el: '金', n: 6, tone: 'plain', mark: '术' },
+        { type: 'die', el: '木', n: 2, tone: 'plain' }, { type: 'arrow', text: '↔' }, { type: 'die', el: '木', n: 5, tone: 'plain', mark: '术' },
+      ]);
+    case 2:
+      return makeDemoRow(textures, '互换(五行不变)', [
+        { type: 'die', el: '金', n: 2 }, { type: 'die', el: '水', n: 6 },
+        { type: 'arrow', text: '➔' },
+        { type: 'die', el: '金', n: 6, mark: '术' }, { type: 'die', el: '水', n: 2, mark: '术' },
+      ]);
+    case 3:
+      return makeDemoRow(textures, '点数 ±1', [
+        { type: 'die', el: '木', n: 4, tone: 'plain' }, { type: 'arrow', text: '➔' },
+        { type: 'die', el: '木', n: 3, tone: 'plain', mark: '术' }, { type: 'arrow', text: '/' }, { type: 'die', el: '木', n: 5, tone: 'plain', mark: '术' },
+      ]);
+    case 4:
+      return makeDemoRow(textures, '改五行', [
+        { type: 'die', el: '金', n: 5 }, { type: 'die', el: '木', n: 4 },
+        { type: 'arrow', text: '➔' },
+        { type: 'die', el: '火', n: 5, mark: '术' }, { type: 'die', el: '火', n: 4, mark: '术' },
+      ]);
+    case 5:
+      return makeDemoRow(textures, '归元', [
+        { type: 'die', el: '金', n: 2 }, { type: 'die', el: '木', n: 4 }, { type: 'die', el: '火', n: 6 },
+        { type: 'arrow', text: '➔' },
+        { type: 'die', el: '火', n: 6, mark: '术' }, { type: 'die', el: '火', n: 4, mark: '术' }, { type: 'die', el: '火', n: 6 },
+      ]);
+    default:
+      return null;
+  }
+}
+
+export function renderBattleModal(layer: Container, modal: BattleModalType, host: ModalHost): void {
+  if (!modal) return;
+
+  if (modal === 'opening') {
+    buildOpeningOffer(layer, host);
+    return;
+  }
+
+  const mask = new Graphics();
+  mask.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x05090d, alpha: 0.82 });
+  mask.eventMode = 'static';
+  if (['guide', 'details', 'settings', 'charm_info', 'bag_info', 'wash_confirm', 'low_pool'].includes(modal)) {
+    mask.on('pointerup', () => { host.setModal(null); host.rebuild(); });
+  } else if (['shop_info', 'shop_pool', 'refine_pick'].includes(modal)) {
+    mask.on('pointerup', () => {
+      host.setShopInspect(null);
+      host.setPendingRefineIdx(null);
+      host.setPendingRefineN(null);
+      host.setModal('shop');
+      host.rebuild();
+    });
+  }
+  layer.addChild(mask);
+
+  if (modal === 'shop') buildDualColumnShop(layer, host);
+  else if (modal === 'shop_info') buildShopInfoModal(layer, host);
+  else if (modal === 'shop_pool') buildShopPoolModal(layer, host);
+  else if (modal === 'guide' || modal === 'details') buildDetailsTabbedModal(layer, host, modal === 'guide' ? 'table' : host.detailsTab);
+  else if (modal === 'charm_info') buildCharmInspectModal(layer, host);
+  else if (modal === 'bag_info') buildBagInspectModal(layer, host);
+  else if (modal === 'wash_confirm') buildWashConfirmModal(layer, host);
+  else if (modal === 'low_pool') buildLowPoolModal(layer, host);
+  else if (modal === 'tutorial') buildTutorialModal(layer, host);
+  else if (modal === 'settings') buildSettingsModal(layer, host);
+  else if (modal === 'result') buildResultModal(layer, host);
+  else if (modal === 'relic_cast') buildRelicCastModal(layer, host);
+  else if (modal === 'refine_pick') buildRefinePickModal(layer, host);
+}
+
+function buildOpeningOffer(layer: Container, host: ModalHost): void {
+  const t = ZONES.table;
+  const panel = new Graphics();
+  panel.rect(t.x, t.y, t.w, t.h).fill({ color: PALETTE.ironBg, alpha: 0.99 });
+  panel.moveTo(t.x, t.y).lineTo(t.x + t.w, t.y).stroke({ color: PALETTE.ironEdgeHi, width: 3 });
+  panel.rect(t.x, t.y + 3, t.w, 4).fill({ color: 0x0b1115 });
+  panel.eventMode = 'static';
+  layer.addChild(panel);
+
+  const cx = t.x + t.w * 0.5;
+  const head = makeText('开局择符 · 免费三选一', 26, PALETTE.goldBright, { bold: true });
+  head.anchor.set(0.5, 0);
+  head.position.set(cx, t.y + 18);
+  const sub = makeText('免费三选一 · 本次试炼仅赠此符，后续每过 3 局可在黑市购买', 15, PALETTE.textMuted);
+  sub.anchor.set(0.5, 0);
+  sub.position.set(cx, t.y + 52);
+  layer.addChild(head, sub);
+
+  const deco = new Graphics();
+  deco.rect(cx - 320, t.y + 32, 130, 3).fill({ color: PALETTE.ironEdge });
+  deco.rect(cx - 190, t.y + 32, 10, 3).fill({ color: PALETTE.goldMid });
+  deco.rect(cx + 190, t.y + 32, 130, 3).fill({ color: PALETTE.ironEdge });
+  deco.rect(cx + 180, t.y + 32, 10, 3).fill({ color: PALETTE.goldMid });
+  layer.addChild(deco);
+
+  const choices = host.engine.run.openingChoices;
+  const gap = 24;
+  const cw = 394;
+  const ch = 314;
+  const sx = cx - (cw * 3 + gap * 2) * 0.5;
+  const cy = t.y + 92;
+
+  choices.forEach((cid, i) => {
+    const def = CHARMS[cid];
+    const x = sx + i * (cw + gap);
+    const tierCol = [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][def.tier];
+    const shadeCol = [0x143331, 0x28233f, 0x3b2a22][def.tier];
+
+    const card = new Container();
+    card.position.set(x, cy);
+    const cg = new Graphics();
+    drawStonePanel(cg, 0, 0, cw, ch, { fill: 0x141d24, border: tierCol });
+    cg.rect(18, 22, 126, 206).fill({ color: shadeCol });
+    cg.rect(18, 22, 126, 206).stroke({ color: tierCol, width: 2, alpha: 0.7 });
+    card.addChild(cg);
+
+    const sp = new Sprite(host.textures.charms[cid]);
+    sp.anchor.set(0.5);
+    sp.scale.set(2.45);
+    sp.position.set(81, 125);
+    card.addChild(sp);
+
+    const gLbl = makeText(`◆ ${GRADES[def.tier]}符箓`, 15, tierCol, { bold: true });
+    gLbl.position.set(162, 26);
+    const nm = makeText(def.name, 26, PALETTE.goldBright, { bold: true });
+    nm.position.set(162, 54);
+    const ds = makeText(def.desc, 16, PALETTE.textCream, { wordWrapWidth: cw - 180 });
+    ds.position.set(162, 98);
+    card.addChild(gLbl, nm, ds);
+
+    const btn = createButton({
+      w: cw - 36,
+      h: 48,
+      label: `收下【${def.name}】 ▸`,
+      gold: true,
+      fontSize: 18,
+      onClick: () => {
+        soundEngine.unlock();
+        soundEngine.sample('charm', 0.65, 1.05);
+        host.engine.pickOpeningCharm(cid);
+        host.setModal(null);
+        host.rebuild();
+      },
+    });
+    btn.position.set(18, ch - 64);
+    card.addChild(btn);
+    layer.addChild(card);
+  });
+}
+
+/** 1:1 复刻 v14.2 全屏双栏玄铁黑市（左：行囊/查看骰池/半价出售/回春丹；右：双红灯笼 + 3 符货架 + 5 槽奇珍 + 点击看大字详情与骰面演示） */
+function buildDualColumnShop(layer: Container, host: ModalHost): void {
+  const run = host.engine.run;
+  const shop = run.shop ?? host.engine.openShop();
+  const mw = 1520;
+  const mh = 760;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  box.moveTo(mx, my + 62).lineTo(mx + mw, my + 62).stroke({ color: PALETTE.ironEdge, width: 2 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const title = makeText(`黑市 · 第 ${host.engine.battle.index + 1} 局后`, 26, PALETTE.goldBright, { bold: true });
+  title.position.set(mx + 24, my + 15);
+  layer.addChild(title);
+
+  const refreshBtn = createButton({
+    w: 174,
+    h: 42,
+    label: `刷新黑市 ${shop.refreshCost}`,
+    icon: host.textures.bagua.coin,
+    iconSize: 17,
+    disabled: run.coins < shop.refreshCost,
+    fontSize: 15,
+    onClick: () => {
+      const r = host.engine.refreshShop();
+      host.showToast(r.msg);
+      if (r.ok) soundEngine.clatter();
+      host.rebuild();
+    },
+  });
+  refreshBtn.position.set(mx + mw - 384, my + 10);
+
+  const leaveBtn = createButton({
+    w: 186,
+    h: 42,
+    label: '离开黑市 · 下一局 →',
+    gold: true,
+    fontSize: 16,
+    onClick: () => {
+      soundEngine.tick(4, true);
+      host.setPendingReplaceOfferIdx(null);
+      host.onAdvanceStage();
+    },
+  });
+  leaveBtn.position.set(mx + mw - 198, my + 10);
+  layer.addChild(refreshBtn, leaveBtn);
+
+  // ===== 左栏（自身行囊 366px） =====
+  const lx = mx + 18;
+  const ly = my + 74;
+  const lw = 366;
+  const lh = mh - 88;
+  const lg = new Graphics();
+  drawStonePanel(lg, lx, ly, lw, lh, { fill: 0x121a20, border: PALETTE.ironEdge });
+  layer.addChild(lg);
+
+  const heroBox = new Graphics();
+  drawStonePanel(heroBox, lx + 12, ly + 10, lw - 24, 114, { fill: 0x18232b, border: PALETTE.ironEdge, rivets: false });
+  drawHalfHpBars(heroBox, lx + 96, ly + 48, lw - 122, 11, run.hpHalf, run.maxHpHalf, 0x42ca9b);
+  layer.addChild(heroBox);
+
+  const heroSp = new Sprite(host.textures.tao);
+  heroSp.anchor.set(0.5);
+  heroSp.scale.set(0.95);
+  heroSp.position.set(lx + 52, ly + 66);
+  layer.addChild(heroSp);
+
+  const hName = makeText(getCharacter(run.characterId).name, 17, PALETTE.goldBright, { bold: true });
+  hName.position.set(lx + 96, ly + 18);
+  const hHp = makeText(`血量 ${fmtHp(run.hpHalf)} / ${fmtHp(run.maxHpHalf)}`, 14, PALETTE.textCream);
+  hHp.anchor.set(1, 0);
+  hHp.position.set(lx + lw - 24, ly + 20);
+  layer.addChild(hName, hHp);
+
+  const coinSp = new Sprite(host.textures.bagua.coin);
+  coinSp.position.set(lx + 96, ly + 66);
+  const cVal = makeText(`${run.coins} 购买点`, 18, PALETTE.goldBright, { bold: true });
+  cVal.position.set(lx + 122, ly + 64);
+  layer.addChild(coinSp, cVal);
+
+  const extraN = run.extraDice.length;
+  const deckT = makeText(`骰池 ${runPool(run).length} 颗${extraN ? ` (+${extraN}灵)` : ''}`, 13.5, 0x9bc4bc);
+  deckT.position.set(lx + 96, ly + 96);
+  const poolBtn = createButton({
+    w: 76,
+    h: 26,
+    label: '查看骰池',
+    accent: 0x448a72,
+    fontSize: 12,
+    rivets: false,
+    onClick: () => {
+      soundEngine.tick(2, true);
+      host.setModal('shop_pool');
+      host.rebuild();
+    },
+  });
+  poolBtn.position.set(lx + lw - 100, ly + 91);
+  layer.addChild(deckT, poolBtn);
+
+  // 已装符箓 3 槽（点击看详情，右侧售出/折抵）
+  const cHead = makeText(
+    host.pendingReplaceOfferIdx !== null ? '▼ 点击下方旧符折抵替换' : `已装符箓 (${run.charms.length}/3) · 点看详情或半价出售`,
+    14.5,
+    host.pendingReplaceOfferIdx !== null ? PALETTE.amber : PALETTE.goldBright,
+    { bold: true },
+  );
+  cHead.position.set(lx + 14, ly + 134);
+  layer.addChild(cHead);
+
+  for (let i = 0; i < 3; i++) {
+    const cid = run.charms[i];
+    const sy = ly + 158 + i * 78;
+    const row = new Container();
+    row.position.set(lx + 12, sy);
+    const sg = new Graphics();
+    drawStonePanel(sg, 0, 0, lw - 24, 72, {
+      fill: cid !== undefined ? 0x172128 : 0x10171c,
+      border: host.pendingReplaceOfferIdx !== null && cid !== undefined ? PALETTE.amber : 0x4b5e67,
+      rivets: false,
+    });
+    row.addChild(sg);
+
+    if (cid !== undefined) {
+      const def = CHARMS[cid];
+      const lv = run.charmMeta[cid]?.level || 0;
+      const sp = new Sprite(host.textures.charms[cid]);
+      sp.anchor.set(0.5);
+      sp.scale.set(0.88);
+      sp.position.set(26, 36);
+      row.addChild(sp);
+
+      const nm = makeText(`${def.name}${lv ? ` +${lv}` : ''}`, 16, PALETTE.goldBright, { bold: true });
+      nm.position.set(52, 10);
+      const ds = makeText(`${GRADES[def.tier]} · 点看详情`, 12.5, 0xa8c8c0);
+      ds.position.set(52, 34);
+      row.addChild(nm, ds);
+
+      // 点击卡片区看大字详情
+      const hitArea = new Graphics();
+      hitArea.rect(0, 0, lw - 114, 72).fill({ color: 0xffffff, alpha: 0.001 });
+      hitArea.eventMode = 'static';
+      hitArea.cursor = 'pointer';
+      hitArea.on('pointerup', () => {
+        soundEngine.tick(1);
+        host.setShopInspect({ kind: 'charm', ownedSlot: i });
+        host.setModal('shop_info');
+        host.rebuild();
+      });
+      row.addChild(hitArea);
+
+      const sellB = createButton({
+        w: 82,
+        h: 36,
+        label: host.pendingReplaceOfferIdx !== null ? '折抵换' : `售 +${sellValue(def.cost)}`,
+        accent: host.pendingReplaceOfferIdx !== null ? PALETTE.amber : 0xb87e3b,
+        fontSize: 13,
+        rivets: false,
+        onClick: () => {
+          if (host.pendingReplaceOfferIdx !== null) {
+            const r = host.engine.buyShopCharm(host.pendingReplaceOfferIdx, cid);
+            host.setPendingReplaceOfferIdx(null);
+            host.showToast(r.msg);
+          } else {
+            const r = host.engine.sellCharm(cid);
+            host.showToast(r.msg);
+          }
+          host.rebuild();
+        },
+      });
+      sellB.position.set(lw - 112, 18);
+      row.addChild(sellB);
+    } else {
+      const et = makeText('空符槽', 14, 0x6c7f88);
+      et.anchor.set(0.5);
+      et.position.set((lw - 24) * 0.5, 36);
+      row.addChild(et);
+    }
+    layer.addChild(row);
+  }
+
+  // 随身法器栏（支持点看详情 + 半价出售）
+  const relY = ly + 402;
+  const relRow = new Container();
+  relRow.position.set(lx + 12, relY);
+  const relG = new Graphics();
+  drawStonePanel(relG, 0, 0, lw - 24, 72, { fill: 0x162129, border: 0x4b5e67, rivets: false });
+  relRow.addChild(relG);
+  if (run.bag !== null) {
+    const rel = RELICS[run.bag];
+    const sp = new Sprite(host.textures.relics[rel.id]);
+    sp.anchor.set(0.5);
+    sp.scale.set(1.28);
+    sp.position.set(30, 36);
+    relRow.addChild(sp);
+    const rt = makeText(rel.name, 16, PALETTE.goldBright, { bold: true });
+    rt.position.set(60, 12);
+    const rd = makeText('每局免费施法 1 次 · 点看详情', 12.5, 0xa8c8c0);
+    rd.position.set(60, 36);
+    relRow.addChild(rt, rd);
+
+    const hitArea = new Graphics();
+    hitArea.rect(0, 0, lw - 114, 72).fill({ color: 0xffffff, alpha: 0.001 });
+    hitArea.eventMode = 'static';
+    hitArea.cursor = 'pointer';
+    hitArea.on('pointerup', () => {
+      soundEngine.tick(1);
+      host.setShopInspect({ kind: 'relic', ownedSlot: 'owned' });
+      host.setModal('shop_info');
+      host.rebuild();
+    });
+    relRow.addChild(hitArea);
+
+    const sRel = createButton({
+      w: 82,
+      h: 36,
+      label: `售 +${sellValue(rel.cost)}`,
+      accent: 0xb87e3b,
+      fontSize: 13,
+      rivets: false,
+      onClick: () => {
+        const r = host.engine.sellRelic();
+        host.showToast(r.msg);
+        soundEngine.tick(4, true);
+        host.rebuild();
+      },
+    });
+    sRel.position.set(lw - 112, 18);
+    relRow.addChild(sRel);
+  } else {
+    const et = makeText('法器位空闲 · 装备后每局施法 1 次', 14, 0x7b8f96);
+    et.anchor.set(0.5);
+    et.position.set((lw - 24) * 0.5, 36);
+    relRow.addChild(et);
+  }
+  layer.addChild(relRow);
+
+  // 炼器淬炼行
+  const qY = ly + 486;
+  const quenchNum = Math.min(3, 1 + run.quenchPity + effectiveLuck(run));
+  const qBtn = createButton({
+    w: lw - 24,
+    h: 52,
+    label: shop.quenchUsed ? '本场炼器淬炼已使用' : `炼器淬炼首符（成功率 ${quenchNum}/3 · 7点）`,
+    subLabel: '失败不亏：自动叠火候提升下次成功率',
+    disabled: shop.quenchUsed || run.charms.length === 0 || run.coins < 7,
+    accent: PALETTE.amber,
+    fontSize: 14,
+    onClick: () => {
+      const r = host.engine.quenchCharm(run.charms[0]);
+      host.showToast(r.msg, 2.5);
+      if (r.hit) soundEngine.sample('spellSound', 0.7, 1.15);
+      else soundEngine.tick(0);
+      host.rebuild();
+    },
+  });
+  qBtn.position.set(lx + 12, qY);
+  layer.addChild(qBtn);
+
+  // 底部回春丹行
+  const hY = ly + lh - 86;
+  const hg = new Graphics();
+  drawStonePanel(hg, lx + 12, hY, lw - 24, 74, { fill: 0x0e2426, border: 0x448a72, rivets: false });
+  layer.addChild(hg);
+  const pillSp = new Sprite(host.textures.bagua.pill);
+  pillSp.scale.set(1.38);
+  pillSp.position.set(lx + 24, hY + 14);
+  layer.addChild(pillSp);
+
+  const ht1 = makeText('回春丹 +2.0 血', 16, PALETTE.jade, { bold: true });
+  ht1.position.set(lx + 78, hY + 14);
+  const ht2 = makeText(`限购 1 次 · 购后 +3（现价 ${healCost(run)}）`, 12.5, PALETTE.textMuted);
+  ht2.position.set(lx + 78, hY + 40);
+  layer.addChild(ht1, ht2);
+
+  const hBtn = createButton({
+    w: 94,
+    h: 40,
+    label: shop.healedThisShop ? '已购' : run.hpHalf >= run.maxHpHalf ? '满血' : `${healCost(run)}`,
+    icon: !shop.healedThisShop && run.hpHalf < run.maxHpHalf ? host.textures.bagua.coin : undefined,
+    iconSize: 15,
+    disabled: shop.healedThisShop || run.hpHalf >= run.maxHpHalf || run.coins < healCost(run),
+    accent: PALETTE.jade,
+    fontSize: 14,
+    rivets: false,
+    onClick: () => {
+      const r = host.engine.buyHeal();
+      host.showToast(r.msg);
+      if (r.ok) {
+        soundEngine.sample('charm', 0.42, 1.18);
+        soundEngine.tick(4, true);
+      }
+      host.rebuild();
+    },
+  });
+  hBtn.position.set(lx + lw - 114, hY + 17);
+  layer.addChild(hBtn);
+
+  // ===== 右栏货架（双红灯笼 + 3 列符箓架 + 5 列奇珍架） =====
+  const rx = lx + lw + 18;
+  const rw = mw - lw - 54;
+
+  // 顶部符箓架标题 + 左右两盏原版红灯笼 (`textures.bagua.lamp`)
+  const s1Head = makeText('符箓货架（3 张 · 满槽可半价折抵 · 点击卡片看骰面示例）', 17, 0xf0c678, { bold: true });
+  s1Head.anchor.set(0.5, 0);
+  s1Head.position.set(rx + rw * 0.5, ly + 4);
+  const lampL = new Sprite(host.textures.bagua.lamp);
+  lampL.anchor.set(0.5);
+  lampL.scale.set(0.95);
+  lampL.position.set(s1Head.x - s1Head.width * 0.5 - 24, ly + 15);
+  const lampR = new Sprite(host.textures.bagua.lamp);
+  lampR.anchor.set(0.5);
+  lampR.scale.set(0.95);
+  lampR.position.set(s1Head.x + s1Head.width * 0.5 + 24, ly + 15);
+  layer.addChild(s1Head, lampL, lampR);
+
+  // 3 列符箓货架（1:1 复刻 v14.2 3 张并列！）
+  const cTop = ly + 36;
+  const cH = 266;
+  const cGap = 14;
+  const cW = (rw - cGap * 2) / 3;
+  shop.charms.forEach((offer, idx) => {
+    const def = CHARMS[offer.id];
+    const cx = rx + idx * (cW + cGap);
+    const tierCol = [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][def.tier];
+
+    const card = new Container();
+    card.position.set(cx, cTop);
+    const g = new Graphics();
+    drawStonePanel(g, 0, 0, cW, cH, { fill: 0x151f26, border: offer.sold ? 0x35434b : tierCol });
+    card.addChild(g);
+
+    const sp = new Sprite(host.textures.charms[offer.id]);
+    sp.anchor.set(0.5);
+    sp.scale.set(1.65);
+    sp.position.set(42, 66);
+    sp.alpha = offer.sold ? 0.25 : 1;
+    card.addChild(sp);
+
+    const stTag = offer.sticker === 'eternal' ? ' [心魔]' : offer.sticker === 'fleeting' ? ' [易逝]' : '';
+    const nm = makeText(`${def.name}${stTag}`, 21, tierCol, { bold: true });
+    nm.position.set(78, 18);
+    const sub = makeText(`${GRADES[def.tier]}符箓 · 点击看详情`, 13, 0xdad4b5);
+    sub.position.set(78, 48);
+    const ds = makeText(def.desc, 15, PALETTE.textCream, { wordWrapWidth: cW - 28 });
+    ds.position.set(14, 120);
+    card.addChild(nm, sub, ds);
+
+    // 点击卡片弹出大字详情 + 真实素色/彩色像素骰面演示！
+    const clickZone = new Graphics();
+    clickZone.rect(0, 0, cW, cH - 64).fill({ color: 0xffffff, alpha: 0.001 });
+    clickZone.eventMode = 'static';
+    clickZone.cursor = 'pointer';
+    clickZone.on('pointerup', () => {
+      soundEngine.tick(1);
+      host.setShopInspect({ kind: 'charm', offerIndex: idx });
+      host.setModal('shop_info');
+      host.rebuild();
+    });
+    card.addChild(clickZone);
+
+    const buyB = createButton({
+      w: cW - 28,
+      h: 44,
+      label: offer.sold ? '已售出' : `${offer.price}  ${run.charms.length >= 3 ? '折抵替换' : '购买'}`,
+      icon: offer.sold ? undefined : host.textures.bagua.coin,
+      iconSize: 16,
+      disabled: offer.sold,
+      gold: !offer.sold && run.coins >= offer.price,
+      fontSize: 16,
+      onClick: () => {
+        if (run.charms.length >= 3) {
+          host.setPendingReplaceOfferIdx(idx);
+          host.showToast('符槽已满，请点左侧任意旧符折抵替换！', 2.8);
+          host.rebuild();
+        } else {
+          const r = host.engine.buyShopCharm(idx);
+          host.showToast(r.msg);
+          if (r.ok) soundEngine.sample('charm', 0.6, 1.1);
+          host.rebuild();
+        }
+      },
+    });
+    buyB.position.set(14, cH - 56);
+    card.addChild(buyB);
+    layer.addChild(card);
+  });
+
+  // 右下：5 格奇珍货架
+  const s2Y = cTop + cH + 18;
+  const s2Head = makeText(`奇珍货架 · 悟道卷与法器混池（已开 ${run.shopSlots} / 5 槽 · 点击卡片看技能演示）`, 17, 0xf0c678, { bold: true });
+  s2Head.anchor.set(0.5, 0);
+  s2Head.position.set(rx + rw * 0.5, s2Y);
+  layer.addChild(s2Head);
+
+  const wTop = s2Y + 32;
+  const wH = ly + lh - wTop;
+  const wGap = 12;
+  const wCardW = (rw - wGap * 4) / 5;
+
+  for (let idx = 0; idx < 5; idx++) {
+    const wx = rx + idx * (wCardW + wGap);
+    const cur = shop.curios[idx];
+    if (!cur) {
+      const unlockCost = idx === run.shopSlots ? nextSlotCost(run) : null;
+      const g = new Graphics();
+      drawStonePanel(g, wx, wTop, wCardW, wH, { fill: 0x10171d, border: 0x485861, rivets: false });
+      layer.addChild(g);
+      const lk = new Sprite(host.textures.bagua.lock);
+      lk.anchor.set(0.5);
+      lk.scale.set(1.5);
+      lk.position.set(wx + wCardW * 0.5, wTop + 92);
+      layer.addChild(lk);
+
+      const hint = makeText(unlockCost !== null ? '秘宝封槽\n永久扩容新货位' : '需先解锁前槽', 14, PALETTE.textMuted, { align: 'center' });
+      hint.anchor.set(0.5, 0);
+      hint.position.set(wx + wCardW * 0.5, wTop + 144);
+      layer.addChild(hint);
+
+      if (unlockCost !== null) {
+        const ub = createButton({
+          w: wCardW - 22,
+          h: 42,
+          label: `${unlockCost} 解锁`,
+          icon: host.textures.bagua.coin,
+          iconSize: 15,
+          disabled: run.coins < unlockCost,
+          fontSize: 15,
+          onClick: () => {
+            const r = host.engine.unlockShopSlot();
+            host.showToast(r.msg);
+            if (r.ok) soundEngine.sample('charm', 0.4, 1.25);
+            host.rebuild();
+          },
+        });
+        ub.position.set(wx + 11, wTop + wH - 56);
+        layer.addChild(ub);
+      }
+      continue;
+    }
+
+    const isScroll = cur.kind === 'scroll';
+    const sc = isScroll ? SCROLLS[cur.id] : null;
+    const rel = !isScroll ? RELICS[cur.id] : null;
+    const col = isScroll ? 0x79efb6 : [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][rel!.tier];
+
+    const card = new Container();
+    card.position.set(wx, wTop);
+    const g = new Graphics();
+    drawStonePanel(g, 0, 0, wCardW, wH, { fill: 0x151f26, border: cur.sold ? 0x34424a : col });
+    card.addChild(g);
+
+    const sp = new Sprite(isScroll ? host.textures.scrolls[cur.id] : host.textures.relics[cur.id]);
+    sp.anchor.set(0.5);
+    sp.scale.set(1.55);
+    sp.position.set(wCardW * 0.5, 42);
+    sp.alpha = cur.sold ? 0.28 : 1;
+    card.addChild(sp);
+
+    const nm = makeText(isScroll ? sc!.name : rel!.name, 18, col, { bold: true });
+    nm.anchor.set(0.5, 0);
+    nm.position.set(wCardW * 0.5, 76);
+    const subTag = makeText(isScroll ? '悟道卷 · 永久升级' : `${GRADES[rel!.tier]}法器`, 12.5, PALETTE.textMuted);
+    subTag.anchor.set(0.5, 0);
+    subTag.position.set(wCardW * 0.5, 100);
+    card.addChild(nm, subTag);
+
+    if (isScroll) {
+      const desc = makeText(sc!.summary, 14.5, 0xe7f3ec, { align: 'center', wordWrapWidth: wCardW - 22 });
+      desc.anchor.set(0.5, 0);
+      desc.position.set(wCardW * 0.5, 134);
+      const tap = makeText('点击看牌型示例', 12, 0xa8cac6);
+      tap.anchor.set(0.5, 0);
+      tap.position.set(wCardW * 0.5, wH - 82);
+      card.addChild(desc, tap);
+    } else {
+      const spSpec = rel!.refineSpec;
+      const sampleN = Array.isArray(spSpec.n) ? spSpec.n[0] : spSpec.n;
+      const refTag = spSpec.chooseN ? (spSpec.chooseN.length === 2 ? '3/4点' : '1~6点') : `${sampleN}点`;
+      const briefG = new Graphics();
+      briefG.rect(10, 126, wCardW - 20, 94).fill({ color: 0x0e1820 });
+      briefG.rect(10, 126, wCardW - 20, 94).stroke({ color: 0x2b4752, width: 1.5 });
+      card.addChild(briefG);
+
+      const b1 = makeText('装备  每局施法 1 次', 13, PALETTE.textCream, { bold: true });
+      b1.position.set(14, 136);
+      const b2 = makeText('炼化', 13, col, { bold: true });
+      b2.position.set(14, 174);
+      const mini = makeMiniDie(host.textures, '火', sampleN, { size: 28, mark: spSpec.mark });
+      mini.position.set(46, 166);
+      const b3 = makeText(`${refTag}【${spSpec.mark}】`, 12.5, PALETTE.textCream, { bold: true });
+      b3.position.set(84, 174);
+      const tap = makeText('点击查看技能详情', 12, 0xa8cac6);
+      tap.anchor.set(0.5, 0);
+      tap.position.set(wCardW * 0.5, wH - 82);
+      card.addChild(b1, b2, mini, b3, tap);
+    }
+
+    // 点击卡片区打开大字详情 + 真实像素骰面演示
+    const hitZone = new Graphics();
+    hitZone.rect(0, 0, wCardW, wH - 60).fill({ color: 0xffffff, alpha: 0.001 });
+    hitZone.eventMode = 'static';
+    hitZone.cursor = 'pointer';
+    hitZone.on('pointerup', () => {
+      soundEngine.tick(1);
+      host.setShopInspect({ kind: isScroll ? 'scroll' : 'relic', offerIndex: idx });
+      host.setModal('shop_info');
+      host.rebuild();
+    });
+    card.addChild(hitZone);
+
+    if (isScroll) {
+      const b1 = createButton({
+        w: wCardW - 20,
+        h: 42,
+        label: cur.sold ? '已售出' : `${sc!.cost} 悟道`,
+        icon: cur.sold ? undefined : host.textures.bagua.coin,
+        iconSize: 15,
+        disabled: cur.sold || run.coins < sc!.cost,
+        fontSize: 14,
+        rivets: false,
+        onClick: () => {
+          const r = host.engine.buyShopCurio(idx);
+          host.showToast(r.msg);
+          if (r.ok) soundEngine.tick(4, true);
+          host.rebuild();
+        },
+      });
+      b1.position.set(10, wH - 54);
+      card.addChild(b1);
+    } else {
+      const bw = (wCardW - 26) * 0.5;
+      const oldRef = run.bag !== null ? sellValue(RELICS[run.bag].cost) : 0;
+      const eqCost = Math.max(0, rel!.cost - oldRef);
+      const bEq = createButton({
+        w: bw,
+        h: 42,
+        label: cur.sold ? '已售' : `${eqCost} ${run.bag !== null ? '换' : '装'}`,
+        disabled: cur.sold || run.bag === rel!.id || run.coins < eqCost,
+        fontSize: 13,
+        rivets: false,
+        onClick: () => {
+          const r = host.engine.buyShopCurio(idx, 'equip');
+          host.showToast(r.msg);
+          if (r.ok) soundEngine.tick(4, true);
+          host.rebuild();
+        },
+      });
+      bEq.position.set(10, wH - 54);
+
+      const bRef = createButton({
+        w: bw,
+        h: 42,
+        label: cur.sold ? '—' : `${rel!.cost} 炼`,
+        disabled: cur.sold || run.coins < rel!.cost,
+        accent: PALETTE.jade,
+        fontSize: 13,
+        rivets: false,
+        onClick: () => {
+          host.setPendingRefineIdx(idx);
+          const spSpec = rel!.refineSpec;
+          host.setPendingRefineN(Array.isArray(spSpec.n) ? spSpec.n[0] : spSpec.n);
+          host.setModal('refine_pick');
+          host.rebuild();
+        },
+      });
+      bRef.position.set(16 + bw, wH - 54);
+      card.addChild(bEq, bRef);
+    }
+    layer.addChild(card);
+  }
+}
+
+/** 1:1 复刻 v14.2 `inspectShopItem()`：黑市点击任意符箓/悟道卷/法器弹出大字详情与素色/彩色像素骰面演示 */
+function buildShopInfoModal(layer: Container, host: ModalHost): void {
+  const target = host.shopInspect;
+  const run = host.engine.run;
+  const shop = run.shop;
+  if (!target || !shop) { host.setModal('shop'); return; }
+
+  const mw = 820;
+  const mh = target.kind === 'relic' ? 560 : 450;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  box.moveTo(mx, my + 62).lineTo(mx + mw, my + 62).stroke({ color: PALETTE.ironEdge, width: 2 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const backShop = () => {
+    host.setShopInspect(null);
+    host.setModal('shop');
+    host.rebuild();
+  };
+
+  if (target.kind === 'charm') {
+    const isOwned = typeof target.ownedSlot === 'number';
+    const offer = target.offerIndex !== undefined ? shop.charms[target.offerIndex] : null;
+    const cid = isOwned ? run.charms[target.ownedSlot as number] : offer?.id;
+    if (cid === undefined) { backShop(); return; }
+    const def = CHARMS[cid];
+
+    const h = makeText(def.name, 26, PALETTE.goldBright, { bold: true });
+    h.position.set(mx + 26, my + 16);
+    layer.addChild(h);
+
+    const sp = new Sprite(host.textures.charms[cid]);
+    sp.anchor.set(0.5);
+    sp.scale.set(2.0);
+    sp.position.set(mx + 96, my + 152);
+    layer.addChild(sp);
+
+    const g1 = makeText(`${GRADES[def.tier]}符箓 · ${def.cost} 点（回收 +${sellValue(def.cost)} 点）`, 17, [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][def.tier], { bold: true });
+    g1.position.set(mx + 168, my + 96);
+    const d1 = makeText(def.desc, 20, PALETTE.textCream, { wordWrapWidth: mw - 200 });
+    d1.position.set(mx + 168, my + 132);
+    layer.addChild(g1, d1);
+
+    const demos = buildCharmDemoRows(host.textures, cid);
+    if (demos.length) {
+      const dg = new Graphics();
+      drawStonePanel(dg, mx + 36, my + 256, mw - 72, 108, { fill: 0x101a22, border: 0x35545e, rivets: false });
+      layer.addChild(dg);
+      demos.forEach((row, i) => {
+        row.position.set(mx + 60, my + 268 + i * 48);
+        layer.addChild(row);
+      });
+    }
+
+    if (isOwned) {
+      const sBtn = createButton({
+        w: 156,
+        h: 46,
+        label: `出售 +${sellValue(def.cost)} 点`,
+        accent: 0xb87e3b,
+        fontSize: 16,
+        onClick: () => {
+          const r = host.engine.sellCharm(cid);
+          host.showToast(r.msg);
+          backShop();
+        },
+      });
+      sBtn.position.set(mx + 36, my + mh - 66);
+      layer.addChild(sBtn);
+    }
+
+    const bBack = createButton({ w: 144, h: 46, label: '返回黑市', fontSize: 16, onClick: backShop });
+    bBack.position.set(mx + mw - (offer && !offer.sold ? 344 : 180), my + mh - 66);
+    layer.addChild(bBack);
+
+    if (offer && !offer.sold) {
+      const full = run.charms.length >= 3;
+      const bBuy = createButton({
+        w: 176,
+        h: 46,
+        label: full ? `折抵替换 (${offer.price}点)` : `购买 (${offer.price}点)`,
+        gold: true,
+        fontSize: 16,
+        onClick: () => {
+          if (full) {
+            host.setPendingReplaceOfferIdx(target.offerIndex!);
+            host.showToast('符槽已满，请点左侧任意旧符折抵替换！', 2.8);
+            backShop();
+          } else {
+            const r = host.engine.buyShopCharm(target.offerIndex!);
+            host.showToast(r.msg);
+            if (r.ok) soundEngine.sample('charm', 0.55, 1.1);
+            backShop();
+          }
+        },
+      });
+      bBuy.position.set(mx + mw - 196, my + mh - 66);
+      layer.addChild(bBuy);
+    }
+  } else if (target.kind === 'scroll') {
+    const cur = target.offerIndex !== undefined ? shop.curios[target.offerIndex] : null;
+    if (!cur || cur.kind !== 'scroll') { backShop(); return; }
+    const sc = SCROLLS[cur.id];
+
+    const h = makeText(sc.name, 26, 0x79efb6, { bold: true });
+    h.position.set(mx + 26, my + 16);
+    layer.addChild(h);
+
+    const sp = new Sprite(host.textures.scrolls[sc.id]);
+    sp.anchor.set(0.5);
+    sp.scale.set(2.5);
+    sp.position.set(mx + 96, my + 152);
+    layer.addChild(sp);
+
+    const g1 = makeText(`悟道卷 · 消耗品 · ${sc.cost} 点（当前已研习 ×${run.levels[sc.id] || 0}）`, 17, 0x79efb6, { bold: true });
+    g1.position.set(mx + 168, my + 96);
+    const d1 = makeText(`购入后立即永久升级对应牌型：\n${sc.summary}`, 20, PALETTE.textCream, { wordWrapWidth: mw - 200 });
+    d1.position.set(mx + 168, my + 132);
+    layer.addChild(g1, d1);
+
+    const demos = Object.keys(sc.boost).map((k) => makeHandDemoRow(host.textures, k)).filter((x): x is Container => Boolean(x));
+    const dg = new Graphics();
+    drawStonePanel(dg, mx + 36, my + 224, mw - 72, Math.max(84, demos.length * 48 + 20), { fill: 0x101a22, border: 0x35545e, rivets: false });
+    layer.addChild(dg);
+    demos.forEach((row, i) => {
+      row.position.set(mx + 60, my + 236 + i * 48);
+      layer.addChild(row);
+    });
+
+    const bBack = createButton({ w: 144, h: 46, label: '返回黑市', fontSize: 16, onClick: backShop });
+    bBack.position.set(mx + mw - (cur.sold ? 180 : 344), my + mh - 66);
+    layer.addChild(bBack);
+
+    if (!cur.sold) {
+      const bBuy = createButton({
+        w: 176,
+        h: 46,
+        label: `悟道 · ${sc.cost} 点`,
+        gold: true,
+        disabled: run.coins < sc.cost,
+        fontSize: 16,
+        onClick: () => {
+          const r = host.engine.buyShopCurio(target.offerIndex!);
+          host.showToast(r.msg);
+          if (r.ok) soundEngine.tick(4, true);
+          backShop();
+        },
+      });
+      bBuy.position.set(mx + mw - 196, my + mh - 66);
+      layer.addChild(bBuy);
+    }
+  } else {
+    const isOwned = target.ownedSlot === 'owned';
+    const cur = target.offerIndex !== undefined ? shop.curios[target.offerIndex] : null;
+    const rid = isOwned ? run.bag : cur?.id;
+    if (rid === null || rid === undefined) { backShop(); return; }
+    const rel = RELICS[rid];
+    const spSpec = rel.refineSpec;
+    const sampleN = Array.isArray(spSpec.n) ? spSpec.n[0] : spSpec.n;
+
+    const h = makeText(rel.name, 26, [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][rel.tier], { bold: true });
+    h.position.set(mx + 26, my + 16);
+    layer.addChild(h);
+
+    const sp = new Sprite(host.textures.relics[rel.id]);
+    sp.anchor.set(0.5);
+    sp.scale.set(2.4);
+    sp.position.set(mx + 88, my + 132);
+    layer.addChild(sp);
+
+    const g1 = makeText(`${GRADES[rel.tier]}法器 · ${rel.cost} 点（回收 +${sellValue(rel.cost)} 点）`, 17, PALETTE.goldBright, { bold: true });
+    g1.position.set(mx + 150, my + 90);
+    const d1 = makeText('购入时在「装备」与「炼化入池」中二选一。', 18, PALETTE.textCream);
+    d1.position.set(mx + 150, my + 124);
+    layer.addChild(g1, d1);
+
+    // 卡片 1：装备为随身法器 + 真实素色/彩色施法演示
+    const c1 = new Graphics();
+    drawStonePanel(c1, mx + 30, my + 190, mw - 60, 146, { fill: 0x0e1c24, border: 0x41626c, rivets: false });
+    layer.addChild(c1);
+    const c1h = makeText('✦ 装备为随身法器（每局免费施法 1 次，下局恢复）', 17, 0xffe299, { bold: true });
+    c1h.position.set(mx + 48, my + 202);
+    const c1p = makeText(`法术：${rel.spell}`, 16, PALETTE.textCream, { wordWrapWidth: mw - 96 });
+    c1p.position.set(mx + 48, my + 230);
+    layer.addChild(c1h, c1p);
+    const demoRow = buildRelicDemoRow(host.textures, rel.id);
+    if (demoRow) {
+      demoRow.position.set(mx + 48, my + 278);
+      layer.addChild(demoRow);
+    }
+
+    // 卡片 2：直接炼化入池
+    const c2 = new Graphics();
+    drawStonePanel(c2, mx + 30, my + 350, mw - 60, 126, { fill: 0x0b2423, border: 0x448a72, rivets: false });
+    layer.addChild(c2);
+    const c2h = makeText('✦ 直接炼化入池（不占法器位 · 永久加入灵骰）', 17, 0x7cf0be, { bold: true });
+    c2h.position.set(mx + 48, my + 362);
+    const sampleDie = makeMiniDie(host.textures, '火', sampleN, { size: 50, mark: spSpec.mark });
+    sampleDie.position.set(mx + 50, my + 398);
+    const c2p = makeText(`${rel.refineDesc}\n灵骰将永久加入试炼骰池，打出计分自动触发灵印加成。`, 15, PALETTE.textCream, { wordWrapWidth: mw - 180 });
+    c2p.position.set(mx + 118, my + 396);
+    layer.addChild(c2h, sampleDie, c2p);
+
+    if (isOwned) {
+      const sBtn = createButton({
+        w: 156,
+        h: 46,
+        label: `出售 +${sellValue(rel.cost)} 点`,
+        accent: 0xb87e3b,
+        fontSize: 16,
+        onClick: () => {
+          const r = host.engine.sellRelic();
+          host.showToast(r.msg);
+          backShop();
+        },
+      });
+      sBtn.position.set(mx + 30, my + mh - 66);
+      layer.addChild(sBtn);
+    }
+
+    const bBack = createButton({ w: 136, h: 46, label: '返回黑市', fontSize: 16, onClick: backShop });
+    bBack.position.set(mx + mw - (cur && !cur.sold ? 496 : 166), my + mh - 66);
+    layer.addChild(bBack);
+
+    if (cur && !cur.sold) {
+      const oldRef = run.bag !== null ? sellValue(RELICS[run.bag].cost) : 0;
+      const eqCost = Math.max(0, rel.cost - oldRef);
+      const bEq = createButton({
+        w: 168,
+        h: 46,
+        label: `${run.bag !== null ? '折抵换装' : '装备'} · ${eqCost}点`,
+        gold: true,
+        disabled: run.bag === rel.id || run.coins < eqCost,
+        fontSize: 16,
+        onClick: () => {
+          const r = host.engine.buyShopCurio(target.offerIndex!, 'equip');
+          host.showToast(r.msg);
+          if (r.ok) soundEngine.tick(1, true);
+          backShop();
+        },
+      });
+      bEq.position.set(mx + mw - 348, my + mh - 66);
+
+      const bRef = createButton({
+        w: 160,
+        h: 46,
+        label: `炼化入池 · ${rel.cost}点`,
+        accent: PALETTE.jade,
+        disabled: run.coins < rel.cost,
+        fontSize: 16,
+        onClick: () => {
+          host.setShopInspect(null);
+          host.setPendingRefineIdx(target.offerIndex!);
+          host.setPendingRefineN(sampleN);
+          host.setModal('refine_pick');
+          host.rebuild();
+        },
+      });
+      bRef.position.set(mx + mw - 172, my + mh - 66);
+      layer.addChild(bEq, bRef);
+    }
+  }
+}
+
+/** 1:1 复刻 v14.2 `openShopPool()`：黑市专属完整 30+ 颗试炼骰池分布与灵骰明细 */
+function buildShopPoolModal(layer: Container, host: ModalHost): void {
+  const run = host.engine.run;
+  const pool = runPool(run);
+  const mw = 1120;
+  const mh = 680;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  box.moveTo(mx, my + 60).lineTo(mx + mw, my + 60).stroke({ color: PALETTE.ironEdge, width: 2 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText(`当前试炼骰池 · 共 ${pool.length} 颗（基础 30 颗 ＋ 新加 ${run.extraDice.length} 颗灵骰）`, 22, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 24, my + 16);
+  layer.addChild(head);
+
+  // 上区：已新加灵骰
+  const s1 = makeText(`✦ 已炼入灵骰（${run.extraDice.length} 颗）`, 18, 0xf2c979, { bold: true });
+  s1.position.set(mx + 26, my + 74);
+  layer.addChild(s1);
+
+  if (run.extraDice.length === 0) {
+    const empty = makeText('暂未炼化新灵骰 · 可在黑市炼化法器，向骰池永久加入带【术 / 玄 / 仙】灵印的专属灵骰。', 15, 0x9ab6b4);
+    empty.position.set(mx + 26, my + 108);
+    layer.addChild(empty);
+  } else {
+    run.extraDice.slice(0, 6).forEach((d, i) => {
+      const cx = mx + 26 + i * 176;
+      const cy = my + 104;
+      const cg = new Graphics();
+      drawStonePanel(cg, cx, cy, 166, 56, { fill: 0x10242d, border: d.mark === '仙' ? 0xf0b84c : d.mark === '玄' ? 0x53c496 : 0x6b5696, rivets: false });
+      layer.addChild(cg);
+      const md = makeMiniDie(host.textures, d.el, d.n, { size: 36, mark: d.mark });
+      md.position.set(cx + 10, cy + 9);
+      const t1 = makeText(`${d.el}${d.n}【${d.mark}】`, 15, PALETTE.goldBright, { bold: true });
+      t1.position.set(cx + 56, cy + 8);
+      const desc = d.mark === '仙' ? '独立 ×1.5' : d.mark === '玄' ? '+25点 +3倍' : '+2倍';
+      const t2 = makeText(desc, 12.5, 0xcde4dc);
+      t2.position.set(cx + 56, cy + 30);
+      layer.addChild(md, t1, t2);
+    });
+  }
+
+  // 下区：按五行分 5 行展示全部骰池
+  const s2 = makeText('✦ 完整试炼骰池分布', 18, 0xf2c979, { bold: true });
+  s2.position.set(mx + 26, my + 178);
+  layer.addChild(s2);
+
+  ELEMENTS.forEach((el, rIdx) => {
+    const ry = my + 210 + rIdx * 74;
+    const list = pool.filter((d) => d.el === el).sort((a, b) => a.n - b.n || (a.mark ? 1 : 0) - (b.mark ? 1 : 0));
+    const extraCnt = list.filter((d) => d.mark).length;
+    const rg = new Graphics();
+    drawStonePanel(rg, mx + 26, ry, mw - 52, 64, { fill: 0x0f1a22, border: 0x354d58, rivets: false });
+    rg.rect(mx + 34, ry + 8, 96, 48).fill({ color: 0x142630 });
+    rg.rect(mx + 34, ry + 8, 96, 48).stroke({ color: ELEM_COLORS[el].deep, width: 2 });
+    layer.addChild(rg);
+
+    const et = makeText(el, 20, ELEM_COLORS[el].gem, { bold: true });
+    et.anchor.set(0.5, 0);
+    et.position.set(mx + 82, ry + 11);
+    const ec = makeText(`${list.length} 颗${extraCnt ? ` (+${extraCnt})` : ''}`, 12.5, 0x9bc4bc);
+    ec.anchor.set(0.5, 0);
+    ec.position.set(mx + 82, ry + 36);
+    layer.addChild(et, ec);
+
+    const stepX = Math.min(44, Math.floor(890 / Math.max(1, list.length)));
+    list.forEach((d, di) => {
+      const md = makeMiniDie(host.textures, d.el, d.n, { size: stepX < 40 ? 32 : 36, mark: d.mark });
+      md.position.set(mx + 146 + di * stepX, ry + 13);
+      layer.addChild(md);
+    });
+  });
+
+  const backBtn = createButton({
+    w: 168,
+    h: 46,
+    label: '返回黑市',
+    gold: true,
+    fontSize: 17,
+    onClick: () => { host.setModal('shop'); host.rebuild(); },
+  });
+  backBtn.position.set(STAGE_W * 0.5 - 84, my + mh - 62);
+  layer.addChild(backBtn);
+}
+
+/** 1:1 复刻 v14.2 四标签页《对局信息 / 牌型分值 / 行囊与灵骰 / 玩法说明》（含真正去色素色点数骰！） */
+function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: DetailsTab): void {
+  const run = host.engine.run;
+  const st = host.engine.currentStage();
+  const mw = 1260;
+  const mh = 720;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  box.moveTo(mx, my + 62).lineTo(mx + mw, my + 62).stroke({ color: PALETTE.ironEdge, width: 2 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText(`对局信息 · 第 ${st.stageNum} 局 · ${st.sceneName}`, 24, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 24, my + 16);
+  const closeBtn = createButton({
+    w: 84,
+    h: 38,
+    label: '关闭',
+    fontSize: 15,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  closeBtn.position.set(mx + mw - 104, my + 11);
+  layer.addChild(head, closeBtn);
+
+  // 顶部 4 个 Tab 切换条
+  const tabs: Array<[DetailsTab, string]> = [
+    ['log', '骰子记录'],
+    ['table', '牌型分值'],
+    ['items', '行囊与灵骰'],
+    ['rules', '玩法说明'],
+  ];
+  const tabGap = 12;
+  const tabW = (mw - 52 - tabGap * 3) / 4;
+  tabs.forEach(([key, label], i) => {
+    const b = createButton({
+      w: tabW,
+      h: 42,
+      label,
+      gold: key === activeTab,
+      fontSize: 17,
+      onClick: () => {
+        soundEngine.tick(1);
+        host.setDetailsTab(key);
+        host.setModal('details');
+        host.rebuild();
+      },
+    });
+    b.position.set(mx + 26 + i * (tabW + tabGap), my + 74);
+    layer.addChild(b);
+  });
+
+  const bodyY = my + 132;
+  const bodyW = mw - 52;
+
+  if (activeTab === 'table') {
+    // 1:1 复刻 v14.2 牌型分值参考表：
+    // 左列素色去色仅看点数 (`dicePlain`)，右列彩色看五行 (`dice`)，暗灰 (`diceMuted`) 不参与！
+    const colW = (bodyW - 34) * 0.5;
+    const drawCol = (
+      title: string,
+      order: string[],
+      source: Record<string, readonly [string, number, number]>,
+      isElem: boolean,
+      colX: number,
+    ) => {
+      const th = makeText(title, 19, PALETTE.goldBright, { bold: true });
+      th.position.set(colX, bodyY);
+      const sep = new Graphics();
+      sep.rect(colX, bodyY + 28, colW, 2.5).fill({ color: PALETTE.ironEdge });
+      layer.addChild(th, sep);
+
+      const byName = new Map(Object.values(source).map((v) => [v[0], v]));
+      order.forEach((key, idx) => {
+        const def = byName.get(key);
+        const ex = EXAMPLES[key];
+        if (!def || !ex) return;
+        const [bc, bm] = boosted(key, run);
+        const y = bodyY + 40 + idx * 60;
+        const lineG = new Graphics();
+        lineG.moveTo(colX, y + 54).lineTo(colX + colW, y + 54).stroke({ color: 0x2f3f48, width: 1.5 });
+        layer.addChild(lineG);
+
+        const nm = makeText(key, 19, PALETTE.textCream, { bold: true });
+        nm.position.set(colX + 4, y + 14);
+        layer.addChild(nm);
+
+        // 5 颗像素骰面示例：左列素色去色 (`plain`)，右列彩色 (`color`)，未参与暗灰 (`muted`)！
+        ex.dice.forEach(([el, n], di) => {
+          const tone = di >= ex.activeCount ? 'muted' : isElem ? 'color' : 'plain';
+          const md = makeMiniDie(host.textures, el, n, { tone, size: 38 });
+          md.position.set(colX + 150 + di * 46, y + 7);
+          layer.addChild(md);
+        });
+
+        const valStr = isElem
+          ? `+${def[1] + bc}/+${def[2] + bm}`
+          : `${def[1] + bc}×${def[2] + bm}`;
+        const val = makeText(valStr, 19, bc || bm ? PALETTE.jade : PALETTE.goldBright, { bold: true });
+        val.anchor.set(1, 0);
+        val.position.set(colX + colW - 6, y + 15);
+        layer.addChild(val);
+      });
+    };
+
+    drawCol('点数牌型（基础点×倍率）', POINT_ORDER, POINT, false, mx + 26);
+    drawCol('五行牌型（+点 / +倍）', ELEM_ORDER, ELEM, true, mx + 26 + colW + 34);
+
+    // 1:1 复刻 v14.2 牌型图例说明
+    const legendBox = new Graphics();
+    drawStonePanel(legendBox, mx + 26 + colW + 34, bodyY + 356, colW, 186, { fill: 0x111a21, border: 0x3b4f5a, rivets: false });
+    layer.addChild(legendBox);
+    const legend = makeText(
+      '左列素色仅看点数，右列彩色看五行，暗灰不参与。\n\n' +
+      '•计分骰将自身点数(1~6)加进左框；灵印【术】+2倍、【玄】+25点+3倍、【仙】×1.5。\n' +
+      `•点数成型且五行有效触发复合：+2倍${run.charms.includes(9) ? '（天地共鸣 ×1.5 已生效）' : ''}。\n` +
+      `•纯散点 5 颗皆计点；散点遇有效五行只计五行。${run.charms.includes(8) ? '缩地成寸已生效。' : ''}`,
+      15.5,
+      0xcbdbd5,
+      { wordWrapWidth: colW - 28 },
+    );
+    legend.position.set(mx + 40 + colW + 34, bodyY + 370);
+    layer.addChild(legend);
+  } else if (activeTab === 'log') {
+    const ch = getCharacter(run.characterId);
+    const diff = getDifficulty(run.realm);
+    const coinRow = makeText(
+      `当前购买点 ${run.coins}   ·   ${ch.name}（${diff.name}）   ·   气运 +${effectiveLuck(run)}   ·   道心抗性 ${Math.round(effectiveResist(run) * 100)}%   ·   历史单手最高 ${run.bestHit}`,
+      17,
+      PALETTE.goldBright,
+      { bold: true },
+    );
+    coinRow.position.set(mx + 26, bodyY);
+    layer.addChild(coinRow);
+
+    const hist = host.engine.handHistory;
+    if (hist.length === 0) {
+      const empty = makeText('本局尚未出手。摇骰并凑满 5 颗出骰后，每次出手的详细点数、倍率、符箓与留存骰都会记录在此。', 17, PALETTE.textMuted);
+      empty.position.set(mx + 26, bodyY + 46);
+      layer.addChild(empty);
+    } else {
+      hist.slice(-5).reverse().forEach((h, idx) => {
+        const y = bodyY + 40 + idx * 102;
+        const g = new Graphics();
+        drawStonePanel(g, mx + 26, y, bodyW, 92, { fill: 0x111a22, border: 0x384b56, rivets: false });
+        layer.addChild(g);
+        const turnNo = hist.length - idx;
+        const t1 = makeText(
+          `第 ${turnNo} 次出手   ${h.score.total} 伤害（${h.score.chips} 点 × ${fmtMult(h.score.mult)} 倍）   ·   ${h.score.pName}${h.score.eName ? ` ＋ ${h.score.eName}` : ''}`,
+          17,
+          PALETTE.goldBright,
+          { bold: true },
+        );
+        t1.position.set(mx + 42, y + 10);
+        const diceStr = h.dice.map((d) => `${d.el}${d.n}`).join(' ');
+        const keepStr = h.nextKeep.map((d) => `${d.el}${d.n}`).join(' ');
+        const t2 = makeText(
+          `已提交：${diceStr}     |     留存骰：${keepStr || '无'}     |     敌方余血 ${h.enemyHP}   道士余血 ${fmtHp(h.hpHalf)}`,
+          14.5,
+          PALETTE.textCream,
+        );
+        t2.position.set(mx + 42, y + 40);
+        const effStr = h.score.effects.map((e) => `${e.name || CHARMS[e.id]?.name || ''} ${e.label}`).join(' · ');
+        const t3 = makeText(effStr ? `触发符箓/效果：${effStr}` : '未触发额外符箓加成', 13.5, PALETTE.textMuted);
+        t3.position.set(mx + 42, y + 64);
+        layer.addChild(t1, t2, t3);
+      });
+    }
+  } else if (activeTab === 'items') {
+    const colW = (bodyW - 28) * 0.5;
+    // 左：已装符箓 + 随身法器
+    const h1 = makeText(`已装符箓（${run.charms.length} / 3）`, 19, PALETTE.goldBright, { bold: true });
+    h1.position.set(mx + 26, bodyY);
+    layer.addChild(h1);
+    if (run.charms.length === 0) {
+      const e1 = makeText('暂未装备符箓。', 15, PALETTE.textMuted);
+      e1.position.set(mx + 26, bodyY + 34);
+      layer.addChild(e1);
+    } else {
+      run.charms.forEach((cid, i) => {
+        const def = CHARMS[cid];
+        const y = bodyY + 34 + i * 94;
+        const g = new Graphics();
+        drawStonePanel(g, mx + 26, y, colW, 84, { fill: 0x111b22, border: 0x425864, rivets: false });
+        layer.addChild(g);
+        const sp = new Sprite(host.textures.charms[cid]);
+        sp.anchor.set(0.5); sp.scale.set(1.05); sp.position.set(mx + 58, y + 42);
+        const nm = makeText(`${def.name}（可售 +${sellValue(def.cost)} 点）`, 17, PALETTE.goldBright, { bold: true });
+        nm.position.set(mx + 92, y + 12);
+        const ds = makeText(def.desc, 14, PALETTE.textCream, { wordWrapWidth: colW - 84 });
+        ds.position.set(mx + 92, y + 38);
+        layer.addChild(sp, nm, ds);
+      });
+    }
+
+    const ry = bodyY + 332;
+    const h2 = makeText('随身法器与试炼骰池', 19, PALETTE.goldBright, { bold: true });
+    h2.position.set(mx + 26, ry);
+    layer.addChild(h2);
+    const rel = run.bag !== null ? RELICS[run.bag] : null;
+    const rg = new Graphics();
+    drawStonePanel(rg, mx + 26, ry + 34, colW, 118, { fill: 0x111b22, border: 0x425864, rivets: false });
+    layer.addChild(rg);
+    if (rel) {
+      const rsp = new Sprite(host.textures.relics[rel.id]);
+      rsp.anchor.set(0.5); rsp.scale.set(1.5); rsp.position.set(mx + 64, ry + 84);
+      const r1 = makeText(`${rel.name}（${GRADES[rel.tier]} · 可售 +${sellValue(rel.cost)} 点）`, 17, PALETTE.goldBright, { bold: true });
+      r1.position.set(mx + 104, ry + 48);
+      const r2 = makeText(`每局免费施法 1 次：${rel.spell}`, 14.5, PALETTE.textCream, { wordWrapWidth: colW - 96 });
+      r2.position.set(mx + 104, ry + 78);
+      layer.addChild(rsp, r1, r2);
+    } else {
+      const r0 = makeText('随身法器空置 · 每 3 局可在黑市装备法器或炼化永久灵骰。', 15, PALETTE.textMuted, { wordWrapWidth: colW - 36 });
+      r0.position.set(mx + 44, ry + 64);
+      layer.addChild(r0);
+    }
+    const poolInfo = makeText(`当前骰池共 ${runPool(run).length} 颗（基础 30 颗 ＋ 已炼入 ${run.extraDice.length} 颗灵骰，黑市可查看分布明细）。`, 14.5, 0x9bc4bc, { wordWrapWidth: colW });
+    poolInfo.position.set(mx + 26, ry + 166);
+    layer.addChild(poolInfo);
+
+    // 右：6 卷悟道卷永久强化状态
+    const rx = mx + 26 + colW + 28;
+    const h3 = makeText('悟道卷强化（永久牌型升级）', 19, PALETTE.goldBright, { bold: true });
+    h3.position.set(rx, bodyY);
+    layer.addChild(h3);
+    SCROLLS.forEach((sc, i) => {
+      const y = bodyY + 34 + i * 82;
+      const lv = run.levels[sc.id] || 0;
+      const g = new Graphics();
+      drawStonePanel(g, rx, y, colW, 72, { fill: 0x111b22, border: lv > 0 ? PALETTE.jade : 0x3b4f5a, rivets: false });
+      layer.addChild(g);
+      const ssp = new Sprite(host.textures.scrolls[sc.id]);
+      ssp.anchor.set(0.5); ssp.scale.set(1.4); ssp.position.set(rx + 36, y + 36);
+      const sn = makeText(`${sc.name}  ×${lv}`, 17, lv > 0 ? PALETTE.jade : PALETTE.goldBright, { bold: true });
+      sn.position.set(rx + 72, y + 12);
+      const sd = makeText(sc.summary, 14, PALETTE.textCream, { wordWrapWidth: colW - 90 });
+      sd.position.set(rx + 72, y + 38);
+      layer.addChild(ssp, sn, sd);
+    });
+  } else {
+    // 玩法说明 + 快捷打开 4 页图文教程
+    const rulesText =
+      '【问道主线与无尽试炼】\n' +
+      '全程八重秘境（忘川渡口、百鬼夜市、悬棺绝壁、无面神庙、红月荒村、倒悬天宫、星陨剑墟、幽冥鬼殿），共 40 关，每 6 关设阶段鬼王，第 40 关迎战终极鬼王。破 40 关后可保留全部构筑踏入无尽试炼（60 关起指数级天劫壁垒）。\n\n' +
+      '【八选五与双焰计分（基础点 × 总倍率）】\n' +
+      '先投 3 颗存骰再摇 5 颗新骰，从 8 颗里点选或拖拽 5 颗自动出手；未选的 3 颗自动留作下轮存骰。点数牌型与五行牌型同时生效，两者皆成触发复合 +2 倍率。计分骰把自身实际点数(1~6)加进左框；灵印【术】+2倍、【玄】+25点+3倍、【仙】独立 ×1.5。\n\n' +
+      '【购买点与山门黑市】\n' +
+      '摇出三同 +2、四同 +4、五同 +8、五行齐全 +4，触发时骰子亮金边并飞入购买点（玄符道还可额外多拿购买点！）。每 3 局开启双栏黑市，旧符与法器随时 50% 半价出售或折抵替换；点击黑市任意卡片可看大字详情与骰面演示。\n\n' +
+      '【七档道法威力与三档时停】\n' +
+      '400 以下飞剑，400 起御剑阵，750 起焚天诀，1200 起紫霄雷剑，1800 起太虚止时（时停 ①），2800 起九天剑域（时停 ②），4500 起万剑归墟（终极时停 ③）。';
+    const body = makeText(rulesText, 16.5, PALETTE.textCream, { wordWrapWidth: bodyW - 20 });
+    body.position.set(mx + 26, bodyY + 6);
+    layer.addChild(body);
+
+    const tutBtn = createButton({
+      w: 240,
+      h: 48,
+      label: '打开 4 页图文新手教程 →',
+      gold: true,
+      fontSize: 17,
+      onClick: () => {
+        soundEngine.tick(2, true);
+        host.setTutorialStep(0);
+        host.setModal('tutorial');
+        host.rebuild();
+      },
+    });
+    tutBtn.position.set(STAGE_W * 0.5 - 120, my + mh - 74);
+    layer.addChild(tutBtn);
+  }
+}
+
+/** 1:1 复刻 v14.2 4 页图文《新手问道指南》（含真实像素骰、素色点数示例、符箓/法器图标与血条节点） */
+function buildTutorialModal(layer: Container, host: ModalHost): void {
+  const step = Math.max(0, Math.min(3, host.tutorialStep));
+  const mw = 1180;
+  const mh = 660;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 62).fill({ color: 0x131c22 });
+  box.moveTo(mx, my + 64).lineTo(mx + mw, my + 64).stroke({ color: PALETTE.ironEdge, width: 2 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText(`新手问道指南 · ${step + 1} / 4`, 26, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 28, my + 16);
+  layer.addChild(head);
+
+  const titles = [
+    '① 摇骰凑牌 · 八选五出手',
+    '② 点数 × 倍率 · 双牌型叠爆',
+    '③ 符箓、黑市与灵骰构筑',
+    '④ 五回合驱邪 · 八重秘境问道',
+  ];
+  const pointsList = [
+    [
+      '•开局先点盘中金钮「投骰」掷出 3 颗存骰，再点一次摇出 5 颗新骰；存骰与新骰可自由点选或拖拽凑满 5 颗出手。',
+      '•手气不佳时可点盘中「重摇」免费刷新未选新骰，或花 2 购买点点击「全部重洗」重投整盘。',
+    ],
+    [
+      '•最终伤害 = 基础点数 × 总倍率；左列素色看点数牌型，右列彩色看五行牌型，两者同时成型触发「复合倍率加成」！',
+      '•单次摇出三同、四同、五同或五行齐全时，骰子会亮金边并直接飘飞奖励购买点。',
+    ],
+    [
+      '•开局免费三选一获赠符箓；每 3 局开启全屏双栏黑市，旧符与法器随时支持 50% 半价出售或折抵换新。',
+      '•点击黑市任意卡片可查看大字详情与真实像素骰面演示；残血时记得在左侧栏购买「回春丹」回复血量。',
+    ],
+    [
+      '•每局最多出手 5 次，未击杀敌方会遭专属妖术反击；过关自动回血并获得购买点，余血越多奖励越丰厚。',
+      '•随时可点左下角「牌型规则」查分值表，或在右上角设置 ⚙ 中随时重温本图文指南。',
+    ],
+  ];
+
+  const subHead = makeText(titles[step], 26, 0xf5d88e, { bold: true });
+  subHead.anchor.set(0.5, 0);
+  subHead.position.set(STAGE_W * 0.5, my + 86);
+  layer.addChild(subHead);
+
+  // 中央可视化图文展示区
+  const visY = my + 138;
+  const visH = 248;
+  const innerX = mx + 44;
+  const innerW = mw - 88;
+
+  const drawTutBox = (bx: number, bw: number, badge: string, caption: string): Container => {
+    const c = new Container();
+    c.position.set(bx, visY);
+    const g = new Graphics();
+    drawStonePanel(g, 0, 0, bw, visH, { fill: 0x121b22, border: 0x596c75 });
+    c.addChild(g);
+    const bTxt = makeText(badge, 15, PALETTE.goldBright, { bold: true });
+    bTxt.anchor.set(0.5, 0);
+    bTxt.position.set(bw * 0.5, 18);
+    const cap = makeText(caption, 15, 0xbfd0d4, { align: 'center', wordWrapWidth: bw - 28 });
+    cap.anchor.set(0.5, 0);
+    cap.position.set(bw * 0.5, visH - 64);
+    c.addChild(bTxt, cap);
+    layer.addChild(c);
+    return c;
+  };
+
+  if (step === 0) {
+    const gap3 = 44;
+    const bw = (innerW - gap3 * 2) / 3;
+    const b1 = drawTutBox(innerX, bw, '步骤 1', '先投 3 颗存骰\n再摇 5 颗新骰');
+    const med = new Sprite(host.textures.bagua.medallion);
+    med.anchor.set(0.5); med.scale.set(1.55); med.position.set(bw * 0.5, 114);
+    const ml = makeText('投骰', 20, 0x2b1707, { bold: true });
+    ml.anchor.set(0.5); ml.position.set(bw * 0.5, 114);
+    b1.addChild(med, ml);
+
+    const a1 = makeText('→', 30, PALETTE.goldBright, { bold: true });
+    a1.anchor.set(0.5);
+    a1.position.set(innerX + bw + gap3 * 0.5, visY + visH * 0.5);
+    layer.addChild(a1);
+
+    const b2 = drawTutBox(innerX + bw + gap3, bw, '步骤 2（素色看点数）', '从 8 颗里点选 5 颗\n凑牌自动出手');
+    // 素色三带二演示（真正去色 plainDie！）
+    ([['金', 6], ['木', 6], ['土', 6], ['火', 5], ['水', 5]] as Array<[ElementType, number]>).forEach(([el, n], i) => {
+      const md = makeMiniDie(host.textures, el, n, { tone: 'plain', size: 44 });
+      md.position.set(bw * 0.5 - 122 + i * 50, 92);
+      b2.addChild(md);
+    });
+
+    const a2 = makeText('→', 30, PALETTE.goldBright, { bold: true });
+    a2.anchor.set(0.5);
+    a2.position.set(innerX + bw * 2 + gap3 * 1.5, visY + visH * 0.5);
+    layer.addChild(a2);
+
+    const b3 = drawTutBox(innerX + (bw + gap3) * 2, bw, '留存机制', '未选的 3 颗自动飞回\n留作下轮存骰');
+    ([['木', 4], ['水', 3], ['土', 2]] as Array<[ElementType, number]>).forEach(([el, n], i) => {
+      const md = makeMiniDie(host.textures, el, n, { tone: 'color', size: 46 });
+      md.position.set(bw * 0.5 - 76 + i * 54, 92);
+      b3.addChild(md);
+    });
+  } else if (step === 1) {
+    const gap2 = 48;
+    const bw = (innerW - gap2) * 0.5;
+    const b1 = drawTutBox(innerX, bw, '点数 + 五行双成型', '顺子（2-3-4-5-6）+ 五同火属性 + 复合加倍');
+    ([2, 3, 4, 5, 6]).forEach((n, i) => {
+      const md = makeMiniDie(host.textures, '火', n, { tone: 'color', size: 54 });
+      md.position.set(bw * 0.5 - 154 + i * 64, 88);
+      b1.addChild(md);
+    });
+
+    const ar = makeText('→', 32, PALETTE.goldBright, { bold: true });
+    ar.anchor.set(0.5);
+    ar.position.set(innerX + bw + gap2 * 0.5, visY + visH * 0.5);
+    layer.addChild(ar);
+
+    const b2 = drawTutBox(innerX + bw + gap2, bw, '直燃双焰合击', '分越高火焰越旺 · 1800 起触发三档时停大招');
+    const cSp = new Sprite(getChunkyTexture('156', { scale: 4, outline: '#2e1905', top: '#fff6cf', mid: '#f2c65e', bot: '#c4852b' }));
+    cSp.anchor.set(1, 0.5); cSp.position.set(bw * 0.5 - 24, 92);
+    const xSp = new Sprite(getChunkyTexture('X', { scale: 3, outline: '#290d0c', top: '#f0c880', mid: '#c76246', bot: '#852924' }));
+    xSp.anchor.set(0.5); xSp.position.set(bw * 0.5, 92);
+    const mSp = new Sprite(getChunkyTexture('15', { scale: 4, outline: '#330a0a', top: '#ffe4d4', mid: '#e66855', bot: '#b0332e' }));
+    mSp.anchor.set(0, 0.5); mSp.position.set(bw * 0.5 + 24, 92);
+    const eq = makeText('= 2,340   ◆ 太虚止时 [时停 ①] ◆', 20, 0x7ef4ff, { bold: true });
+    eq.anchor.set(0.5); eq.position.set(bw * 0.5, 146);
+    b2.addChild(cSp, xSp, mSp, eq);
+  } else if (step === 2) {
+    const bw = (innerW - 32) / 3;
+    const b1 = drawTutBox(innerX, bw, '符箓（最多 3 张）', '叠加基础点、倍率\n或独立 ×1.5 / ×2 乘算');
+    [0, 9, 15].forEach((cid, i) => {
+      const sp = new Sprite(host.textures.charms[cid]);
+      sp.anchor.set(0.5); sp.scale.set(1.45); sp.position.set(bw * 0.5 - 76 + i * 76, 114);
+      b1.addChild(sp);
+    });
+
+    const b2 = drawTutBox(innerX + bw + 16, bw, '悟道卷', '即买即永久升级牌型\n不占用任何槽位');
+    [0, 3].forEach((sid, i) => {
+      const sp = new Sprite(host.textures.scrolls[sid]);
+      sp.anchor.set(0.5); sp.scale.set(2.2); sp.position.set(bw * 0.5 - 46 + i * 92, 114);
+      b2.addChild(sp);
+    });
+
+    const b3 = drawTutBox(innerX + (bw + 16) * 2, bw, '法器二选一', '装备每局免费施法 1 次\n或炼化为永久灵骰入池');
+    const gem = new Sprite(host.textures.relics[1]);
+    gem.anchor.set(0.5); gem.scale.set(2.1); gem.position.set(bw * 0.5 - 64, 114);
+    const ar = makeText('→', 26, PALETTE.goldBright, { bold: true });
+    ar.anchor.set(0.5); ar.position.set(bw * 0.5, 114);
+    const sd = makeMiniDie(host.textures, '金', 6, { size: 54, mark: '仙' });
+    sd.position.set(bw * 0.5 + 34, 86);
+    b3.addChild(gem, ar, sd);
+  } else {
+    const gap2 = 48;
+    const bw = (innerW - gap2) * 0.5;
+    const b1 = drawTutBox(innerX, bw, '道士血量 = 出手次数', '每局最多出手 5 次\n未击杀敌方遭专属妖术反击');
+    const hg = new Graphics();
+    drawHalfHpBars(hg, bw * 0.5 - 140, 102, 280, 26, 10, 10, 0x42ca9b);
+    b1.addChild(hg);
+
+    const ar = makeText('→', 32, PALETTE.goldBright, { bold: true });
+    ar.anchor.set(0.5);
+    ar.position.set(innerX + bw + gap2 * 0.5, visY + visH * 0.5);
+    layer.addChild(ar);
+
+    const b2 = drawTutBox(innerX + bw + gap2, bw, '八重秘境 · 40 关问道', '每 6 关迎战阶段鬼王，第 40 关终极鬼王\n通关可保留全部构筑踏入无尽模式');
+    const pg = new Graphics();
+    pg.rect(bw * 0.5 - 120, 112, 240, 4).fill({ color: 0x485a63 });
+    for (let i = 0; i < 6; i++) {
+      const px = bw * 0.5 - 120 + i * 48;
+      const isBoss = i === 5;
+      pg.rect(px - 10, 104, 20, 20).fill({ color: isBoss ? PALETTE.crimson : i < 2 ? 0x4ec99c : 0xe8be5a });
+      pg.rect(px - 10, 104, 20, 20).stroke({ color: isBoss ? 0xffe49e : 0x0b1115, width: 2 });
+    }
+    b2.addChild(pg);
+  }
+
+  // 文字说明要点
+  pointsList[step].forEach((pt, idx) => {
+    const t = makeText(pt, 17, PALETTE.textCream, { wordWrapWidth: innerW });
+    t.position.set(innerX + 8, visY + visH + 22 + idx * 44);
+    layer.addChild(t);
+  });
+
+  // 4 个进度圆点
+  const dotsG = new Graphics();
+  for (let i = 0; i < 4; i++) {
+    dotsG.circle(STAGE_W * 0.5 - 36 + i * 24, my + mh - 100, i === step ? 6 : 4).fill({
+      color: i === step ? PALETTE.goldBright : 0x4b5e67,
+    });
+  }
+  layer.addChild(dotsG);
+
+  // 底部按钮：跳过教程 / 上一步 / 下一步(或开始问道)
+  const skipBtn = createButton({
+    w: 140,
+    h: 48,
+    label: '跳过教程',
+    fontSize: 17,
+    onClick: () => {
+      soundEngine.tick(0);
+      host.onTutorialDone();
+    },
+  });
+  skipBtn.position.set(mx + 36, my + mh - 70);
+  layer.addChild(skipBtn);
+
+  if (step > 0) {
+    const prevBtn = createButton({
+      w: 140,
+      h: 48,
+      label: '上一步',
+      fontSize: 17,
+      onClick: () => {
+        soundEngine.tick(1);
+        host.setTutorialStep(step - 1);
+        host.rebuild();
+      },
+    });
+    prevBtn.position.set(mx + mw - 344, my + mh - 70);
+    layer.addChild(prevBtn);
+  }
+
+  const nextBtn = createButton({
+    w: 168,
+    h: 48,
+    label: step < 3 ? '下一步' : '开始问道',
+    gold: true,
+    fontSize: 18,
+    onClick: () => {
+      soundEngine.tick(step + 2, true);
+      if (step < 3) {
+        host.setTutorialStep(step + 1);
+        host.rebuild();
+      } else {
+        host.onTutorialDone();
+      }
+    },
+  });
+  nextBtn.position.set(mx + mw - 196, my + mh - 70);
+  layer.addChild(nextBtn);
+}
+
+/** 1:1 复刻 v14.2 `inspectCharm()`：对局中点击左侧符箓看详情 + 骰面演示 + 半价出售 */
+function buildCharmInspectModal(layer: Container, host: ModalHost): void {
+  const cid = host.inspectCharmId;
+  if (cid === null || !CHARMS[cid]) { host.setModal(null); return; }
+  const def = CHARMS[cid];
+  const run = host.engine.run;
+  const b = host.engine.battle;
+  const refund = sellValue(def.cost);
+  const demos = buildCharmDemoRows(host.textures, cid);
+
+  const mw = 740;
+  const mh = demos.length ? 430 : 310;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText(def.name, 24, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 24, my + 15);
+  layer.addChild(head);
+
+  const sp = new Sprite(host.textures.charms[cid]);
+  sp.anchor.set(0.5); sp.scale.set(1.9); sp.position.set(mx + 88, my + 148);
+  layer.addChild(sp);
+
+  const gLbl = makeText(`${GRADES[def.tier]}符箓 · 原价 ${def.cost} 点`, 16, [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][def.tier], { bold: true });
+  gLbl.position.set(mx + 156, my + 90);
+  const ds = makeText(def.desc, 19, PALETTE.textCream, { wordWrapWidth: mw - 186 });
+  ds.position.set(mx + 156, my + 122);
+  layer.addChild(gLbl, ds);
+
+  const extra =
+    cid === 6 ? (b.pair ? '已蓄势，下次出手总倍率 ×1.5' : '留下一对存骰可蓄势')
+      : cid === 7 ? `当前连击加成 +${b.chain * 2} 倍率`
+        : cid === 11 ? `当前持币加成 +${Math.min(10, Math.floor(run.coins / 10) * 2)} 倍率`
+          : cid === 12 ? `本轮试炼已永久累积 +${run.shuangxiu} 倍率` : '';
+  if (extra) {
+    const et = makeText(extra, 15, PALETTE.jade, { bold: true });
+    et.position.set(mx + 156, my + 196);
+    layer.addChild(et);
+  }
+
+  if (demos.length) {
+    const dg = new Graphics();
+    drawStonePanel(dg, mx + 28, my + 240, mw - 56, 108, { fill: 0x101a22, border: 0x35545e, rivets: false });
+    layer.addChild(dg);
+    demos.forEach((row, i) => {
+      row.position.set(mx + 50, my + 252 + i * 48);
+      layer.addChild(row);
+    });
+  }
+
+  const sellBtn = createButton({
+    w: 162,
+    h: 46,
+    label: `出售 · +${refund} 点`,
+    accent: 0xb87e3b,
+    fontSize: 16,
+    onClick: () => {
+      const r = host.engine.sellCharm(cid);
+      host.showToast(r.msg);
+      soundEngine.tick(4, true);
+      host.setInspectCharmId(null);
+      host.setModal(null);
+      host.rebuild();
+    },
+  });
+  sellBtn.position.set(mx + 28, my + mh - 64);
+
+  const okBtn = createButton({
+    w: 146,
+    h: 46,
+    label: '知道了',
+    gold: true,
+    fontSize: 17,
+    onClick: () => { host.setInspectCharmId(null); host.setModal(null); host.rebuild(); },
+  });
+  okBtn.position.set(mx + mw - 174, my + mh - 64);
+  layer.addChild(sellBtn, okBtn);
+}
+
+/** 1:1 复刻 v14.2 左侧点击随身法器详情窗（出售 / 暂不使用 / 施法） */
+function buildBagInspectModal(layer: Container, host: ModalHost): void {
+  const run = host.engine.run;
+  const b = host.engine.battle;
+  if (run.bag === null) { host.setModal(null); return; }
+  const rel = RELICS[run.bag];
+  const ref = sellValue(rel.cost);
+  const mw = 740;
+  const mh = 380;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText(rel.name, 24, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 24, my + 15);
+  layer.addChild(head);
+
+  const sp = new Sprite(host.textures.relics[rel.id]);
+  sp.anchor.set(0.5); sp.scale.set(2.3); sp.position.set(mx + 86, my + 148);
+  layer.addChild(sp);
+
+  const gLbl = makeText(`${GRADES[rel.tier]}法器 · 每局免费施法 1 次（仅本轮生效）`, 16, PALETTE.jade, { bold: true });
+  gLbl.position.set(mx + 154, my + 86);
+  const ds = makeText(rel.spell, 19, PALETTE.textCream, { wordWrapWidth: mw - 184 });
+  ds.position.set(mx + 154, my + 118);
+  const st = makeText(
+    b.bagUsed ? '本局已施法，下一局自动恢复。' : b.phase === 'choose' ? '当前处于选骰阶段，可立即施法。' : '摇出 5 颗新骰后可以施法。',
+    14.5,
+    PALETTE.textMuted,
+  );
+  st.position.set(mx + 154, my + 172);
+  layer.addChild(gLbl, ds, st);
+
+  const demo = buildRelicDemoRow(host.textures, rel.id);
+  if (demo) {
+    const dg = new Graphics();
+    drawStonePanel(dg, mx + 28, my + 216, mw - 56, 68, { fill: 0x101a22, border: 0x35545e, rivets: false });
+    demo.position.set(mx + 48, my + 230);
+    layer.addChild(dg, demo);
+  }
+
+  const sBtn = createButton({
+    w: 150,
+    h: 46,
+    label: `出售 +${ref} 点`,
+    accent: 0xb87e3b,
+    fontSize: 16,
+    onClick: () => {
+      const r = host.engine.sellRelic();
+      host.showToast(r.msg);
+      soundEngine.tick(4, true);
+      host.setModal(null);
+      host.rebuild();
+    },
+  });
+  sBtn.position.set(mx + 28, my + mh - 64);
+
+  const cancelBtn = createButton({
+    w: 132,
+    h: 46,
+    label: '暂不使用',
+    fontSize: 16,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  cancelBtn.position.set(mx + mw - 320, my + mh - 64);
+
+  const canCast = b.phase === 'choose' && !b.bagUsed;
+  const castBtn = createButton({
+    w: 150,
+    h: 46,
+    label: b.bagUsed ? '本局已施法' : '施法',
+    gold: canCast,
+    disabled: !canCast,
+    fontSize: 17,
+    onClick: () => {
+      host.setRelicTargets([]);
+      host.setRelicParam(undefined);
+      host.setModal('relic_cast');
+      host.rebuild();
+    },
+  });
+  castBtn.position.set(mx + mw - 174, my + mh - 64);
+  layer.addChild(sBtn, cancelBtn, castBtn);
+}
+
+/** 1:1 复刻 v14.2 全部重洗确认窗（确认后播放完整两段摇盅动画！） */
+function buildWashConfirmModal(layer: Container, host: ModalHost): void {
+  const run = host.engine.run;
+  const maxN = runPool(run).length;
+  const mw = 600;
+  const mh = 290;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText('全部重洗', 24, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 24, my + 15);
+  const body = makeText(
+    `花费 2 购买点，将全部 ${maxN} 颗骰子放回池中，重新投出 3 颗存骰与 5 颗新骰。\n\n` +
+    `清除当前选骰与临时法术；保留血量、伤害、符箓、法器冷却与重摇次数。\n当前余额 ${run.coins} → ${Math.max(0, run.coins - 2)}`,
+    16,
+    PALETTE.textCream,
+    { wordWrapWidth: mw - 48 },
+  );
+  body.position.set(mx + 24, my + 78);
+  layer.addChild(head, body);
+
+  const cancel = createButton({
+    w: 136,
+    h: 46,
+    label: '取消',
+    fontSize: 16,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  cancel.position.set(mx + mw - 310, my + mh - 64);
+
+  const ok = createButton({
+    w: 150,
+    h: 46,
+    label: '确认重洗',
+    gold: true,
+    disabled: run.coins < 2,
+    fontSize: 17,
+    onClick: () => {
+      host.onConfirmWash();
+    },
+  });
+  ok.position.set(mx + mw - 166, my + mh - 64);
+  layer.addChild(cancel, ok);
+}
+
+/** 1:1 复刻 v14.2 骰池不足 5 颗警告窗 */
+function buildLowPoolModal(layer: Container, host: ModalHost): void {
+  const b = host.engine.battle;
+  const run = host.engine.run;
+  const maxN = runPool(run).length;
+  const mw = 600;
+  const mh = 320;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.amber });
+  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText('骰池不足 5 颗', 24, PALETTE.amber, { bold: true });
+  head.position.set(mx + 24, my + 15);
+  const cntSp = new Sprite(getChunkyTexture(String(b.pool.length), { scale: 4, outline: '#3b1f08', top: '#fff6cf', mid: '#ffbd66', bot: '#c97828' }));
+  cntSp.anchor.set(0.5);
+  cntSp.position.set(STAGE_W * 0.5, my + 110);
+  const sub1 = makeText(`骰池剩余                / ${maxN} 颗`, 20, PALETTE.goldBright, { bold: true });
+  sub1.anchor.set(0.5);
+  sub1.position.set(STAGE_W * 0.5, my + 110);
+
+  const desc = makeText(
+    `本轮 8 颗骰子已就位，可以继续选骰出手。${b.redraw ? `普通重摇最多还能替换 ${b.pool.length} 颗新骰。` : '普通重摇次数已用完。'}\n` +
+    `全部重洗需 2 购买点，可重新投出 3 颗存骰与 5 颗新骰（余额 ${run.coins} 点）。`,
+    15.5,
+    PALETTE.textCream,
+    { wordWrapWidth: mw - 48 },
+  );
+  desc.position.set(mx + 24, my + 156);
+  layer.addChild(head, sub1, cntSp, desc);
+
+  if (run.coins >= 2) {
+    const wash = createButton({
+      w: 170,
+      h: 46,
+      label: '全部重洗 · 2 点',
+      icon: host.textures.bagua.coin,
+      iconSize: 16,
+      fontSize: 15.5,
+      onClick: () => {
+        host.setModal('wash_confirm');
+        host.rebuild();
+      },
+    });
+    wash.position.set(mx + 28, my + mh - 64);
+    layer.addChild(wash);
+  }
+  const cont = createButton({
+    w: 150,
+    h: 46,
+    label: '继续选骰',
+    gold: true,
+    fontSize: 17,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  cont.position.set(mx + mw - 178, my + mh - 64);
+  layer.addChild(cont);
+}
+
+function buildSettingsModal(layer: Container, host: ModalHost): void {
+  const prof = host.engine.profile;
+  const mw = 560;
+  const mh = 510;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
+  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText('对局设置（断点进度自动保存）', 22, PALETTE.goldBright, { bold: true });
+  head.position.set(mx + 24, my + 16);
+  const closeBtn = createButton({
+    w: 74,
+    h: 34,
+    label: '关闭',
+    fontSize: 14,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  closeBtn.position.set(mx + mw - 92, my + 13);
+  layer.addChild(head, closeBtn);
+
+  const rows: Array<[string, string, string, boolean, () => void]> = [
+    ['背景音乐', '八大秘境古风配乐与山门夜战主题曲', prof.settings.musicOn ? '音乐  开' : '音乐  关', prof.settings.musicOn, () => {
+      prof.settings.musicOn = !prof.settings.musicOn;
+      soundEngine.setFlags(prof.settings.musicOn, prof.settings.soundOn);
+      saveProfile(prof);
+      host.rebuild();
+    }],
+    ['战斗音效', '骰盅摇骰、落骰弹跳、炉火与十妖反击音效', prof.settings.soundOn ? '音效  开' : '音效  关', prof.settings.soundOn, () => {
+      prof.settings.soundOn = !prof.settings.soundOn;
+      soundEngine.setFlags(prof.settings.musicOn, prof.settings.soundOn);
+      saveProfile(prof);
+      host.rebuild();
+    }],
+    ['新手问道指南', '4 页图文速览摇骰、双牌型算分与黑市构筑', '查看教程', true, () => {
+      soundEngine.tick(2, true);
+      host.setTutorialStep(0);
+      host.setModal('tutorial');
+      host.rebuild();
+    }],
+  ];
+
+  rows.forEach(([t1, t2, btnLbl, on, fn], i) => {
+    const ry = my + 78 + i * 84;
+    const rg = new Graphics();
+    drawStonePanel(rg, mx + 22, ry, mw - 44, 72, { fill: 0x121b21, border: 0x4e616b, rivets: false });
+    layer.addChild(rg);
+
+    const l1 = makeText(t1, 18, PALETTE.goldBright, { bold: true });
+    l1.position.set(mx + 38, ry + 12);
+    const l2 = makeText(t2, 13, PALETTE.textMuted);
+    l2.position.set(mx + 38, ry + 40);
+    const b = createButton({
+      w: 118,
+      h: 42,
+      label: btnLbl,
+      accent: on ? PALETTE.jade : 0x5b6b73,
+      fontSize: 15,
+      rivets: false,
+      onClick: fn,
+    });
+    b.position.set(mx + mw - 154, ry + 15);
+    layer.addChild(l1, l2, b);
+  });
+
+  const retryBtn = createButton({
+    w: (mw - 60) * 0.5,
+    h: 50,
+    label: '重开本局',
+    icon: host.textures.ui.reset,
+    iconSize: 18,
+    accent: 0x9e493e,
+    fontSize: 17,
+    onClick: () => {
+      host.engine.retryCurrentStage();
+      host.setModal(null);
+      host.rebuild();
+    },
+  });
+  retryBtn.position.set(mx + 22, my + 344);
+
+  const hallBtn = createButton({
+    w: (mw - 60) * 0.5,
+    h: 50,
+    label: '返回选角大厅',
+    fontSize: 17,
+    onClick: () => {
+      host.engine.persist();
+      host.setModal(null);
+      host.onBackHall();
+    },
+  });
+  hallBtn.position.set(mx + 38 + (mw - 60) * 0.5, my + 344);
+
+  const resumeBtn = createButton({
+    w: mw - 44,
+    h: 52,
+    label: '继续战斗',
+    gold: true,
+    fontSize: 19,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  resumeBtn.position.set(mx + 22, my + 414);
+  layer.addChild(retryBtn, hallBtn, resumeBtn);
+}
+
+function buildResultModal(layer: Container, host: ModalHost): void {
+  const b = host.engine.battle;
+  const run = host.engine.run;
+  const st = host.engine.currentStage();
+  const won = b.phase === 'cleared';
+  const isMainClear = won && st.stageNum === CLEAR_STAGE;
+  const isGodhood = isMainClear && run.realm === 3;
+  const ch = getCharacter(run.characterId);
+
+  const mw = 680;
+  const mh = isMainClear ? 420 : 340;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, {
+    fill: isGodhood ? 0x1e1928 : PALETTE.ironBg,
+    border: isGodhood ? PALETTE.goldBright : won ? PALETTE.jade : PALETTE.crimson,
+  });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const heading = isGodhood
+    ? `👑 渡劫成神 · ${ch.name} 化神飞升！`
+    : isMainClear
+      ? '🏆 问道圆满 · 第 40 关终极通关！'
+      : won
+        ? `第 ${st.stageNum} 关 · 驱邪成功`
+        : `第 ${st.stageNum} 关 · 力竭落败`;
+
+  const t = makeText(heading, 28, won ? PALETTE.goldBright : PALETTE.crimson, { bold: true });
+  t.anchor.set(0.5, 0);
+  t.position.set(STAGE_W * 0.5, my + 24);
+  layer.addChild(t);
+
+  const lines: string[] = [];
+  if (won && b.receipt) {
+    lines.push(`过关赏金 +${b.receipt.base}   ·   余血奖 +${b.receipt.bonus}${b.receipt.bossBonus ? `   ·   鬼王悬赏 +${b.receipt.bossBonus}` : ''}`);
+    lines.push(`战后调息：气血恢复至 ${fmtHp(b.receipt.nextHpHalf)} / ${fmtHp(run.maxHpHalf)}   ·   当前购买点 ${run.coins}`);
+    if (host.lastCast?.unlocks?.unlockedRealm !== undefined) {
+      lines.push(`✦ 破境解锁：【${ch.name} · ${getDifficulty(host.lastCast.unlocks.unlockedRealm).name}】境界已开启！`);
+    }
+    if (isMainClear) {
+      lines.push(`本轮单手最高伤害：${run.bestHit}  （第 41 关踏入无尽，60 关起指数级天劫墙）`);
+    }
+  } else {
+    lines.push(`本局累计造成伤害：${b.damage} / ${b.enemyMaxHP}，可满血重试本关或返回大厅。`);
+  }
+
+  const body = makeText(lines.join('\n\n'), 17, PALETTE.textCream, { align: 'center', wordWrapWidth: mw - 64 });
+  body.anchor.set(0.5, 0);
+  body.position.set(STAGE_W * 0.5, my + 86);
+  layer.addChild(body);
+
+  const by = my + mh - 74;
+  if (won) {
+    const goShop = host.engine.shouldOpenShopAfterClear();
+    const btn1 = createButton({
+      w: isMainClear ? 260 : 280,
+      h: 50,
+      label: isMainClear ? '踏入无尽模式（第41关）' : goShop ? '前往山门黑市 →' : '迎战下一关 →',
+      gold: true,
+      fontSize: 18,
+      onClick: () => {
+        soundEngine.tick(5, true);
+        if (goShop && !isMainClear) {
+          host.engine.openShop();
+          host.setModal('shop');
+          host.rebuild();
+        } else {
+          host.onAdvanceStage();
+        }
+      },
+    });
+    btn1.position.set(isMainClear ? STAGE_W * 0.5 - 274 : STAGE_W * 0.5 - 140, by);
+    layer.addChild(btn1);
+
+    if (isMainClear) {
+      const btn2 = createButton({
+        w: 240,
+        h: 50,
+        label: '载誉归山（选角大厅）',
+        accent: PALETTE.jade,
+        fontSize: 17,
+        onClick: () => {
+          host.engine.clearCheckpoint();
+          host.setModal(null);
+          host.onBackHall();
+        },
+      });
+      btn2.position.set(STAGE_W * 0.5 + 16, by);
+      layer.addChild(btn2);
+    }
+  } else {
+    const retry = createButton({
+      w: 200,
+      h: 50,
+      label: '重战本关',
+      gold: true,
+      fontSize: 18,
+      onClick: () => {
+        soundEngine.tick(2);
+        host.engine.retryCurrentStage();
+        host.setModal(null);
+        host.rebuild();
+      },
+    });
+    retry.position.set(STAGE_W * 0.5 - 216, by);
+
+    const back = createButton({
+      w: 200,
+      h: 50,
+      label: '返回选角大厅',
+      fontSize: 17,
+      onClick: () => {
+        host.engine.clearCheckpoint();
+        host.setModal(null);
+        host.onBackHall();
+      },
+    });
+    back.position.set(STAGE_W * 0.5 + 16, by);
+    layer.addChild(retry, back);
+  }
+}
+
+/** 1:1 复刻 v14.2 `pickSpiritElement()`：支持自选点数(素色去色骰) + 选五行(真彩色灵骰预览) */
+function buildRefinePickModal(layer: Container, host: ModalHost): void {
+  const shop = host.engine.run.shop;
+  const idx = host.pendingRefineIdx;
+  if (!shop || idx === null) { host.setModal('shop'); return; }
+  const cur = shop.curios[idx];
+  if (!cur || cur.kind !== 'relic') { host.setModal('shop'); return; }
+  const rel = RELICS[cur.id];
+  const sp = rel.refineSpec;
+  const chosenN = host.pendingRefineN ?? (Array.isArray(sp.n) ? sp.n[0] : sp.n);
+
+  const mw = 760;
+  const mh = sp.chooseN ? 440 : 350;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const g = new Graphics();
+  drawStonePanel(g, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.goldMid });
+  g.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  g.eventMode = 'static';
+  layer.addChild(g);
+
+  const t = makeText(`炼化「${rel.name}」· ${sp.chooseN ? '自选点数与五行' : '选择灵骰五行'}`, 22, PALETTE.goldBright, { bold: true });
+  t.position.set(mx + 24, my + 16);
+  const sub = makeText(`${rel.refineDesc}（花费 ${rel.cost} 点）`, 15.5, PALETTE.textCream);
+  sub.position.set(mx + 24, my + 74);
+  layer.addChild(t, sub);
+
+  let elY = my + 124;
+  if (sp.chooseN) {
+    const numLbl = makeText('1. 先选点数（素色去色预览）：', 15, PALETTE.textMuted, { bold: true });
+    numLbl.position.set(mx + 24, my + 108);
+    layer.addChild(numLbl);
+
+    const nums = sp.chooseN;
+    const nw = 104;
+    const ngap = 12;
+    const nsx = STAGE_W * 0.5 - (nums.length * (nw + ngap) - ngap) * 0.5;
+    nums.forEach((num, i) => {
+      const btn = new Container();
+      btn.position.set(nsx + i * (nw + ngap), my + 136);
+      const active = num === chosenN;
+      const bg = new Graphics();
+      drawStonePanel(bg, 0, 0, nw, 52, { fill: active ? 0x1c3b45 : 0x101c24, border: active ? PALETTE.goldBright : 0x456570, rivets: false });
+      const md = makeMiniDie(host.textures, '金', num, { tone: 'plain', size: 30 });
+      md.position.set(12, 10);
+      const nt = makeText(`${num}点`, 16, active ? 0xfff2c2 : PALETTE.textCream, { bold: true });
+      nt.position.set(50, 15);
+      btn.addChild(bg, md, nt);
+      btn.eventMode = 'static';
+      btn.cursor = 'pointer';
+      btn.on('pointerup', () => {
+        soundEngine.dieClickSfx('pick');
+        host.setPendingRefineN(num);
+        host.rebuild();
+      });
+      layer.addChild(btn);
+    });
+    elY = my + 216;
+  }
+
+  const elLbl = makeText(sp.chooseN ? '2. 再点下方五行灵骰入池：' : '点击下方想要加入骰池的真实灵骰：', 15, PALETTE.textMuted, { bold: true });
+  elLbl.position.set(mx + 24, elY - 26);
+  layer.addChild(elLbl);
+
+  const bw = 126;
+  const bgap = 14;
+  const esx = STAGE_W * 0.5 - (5 * bw + 4 * bgap) * 0.5;
+  ELEMENTS.forEach((el, i) => {
+    const card = new Container();
+    card.position.set(esx + i * (bw + bgap), elY);
+    const bg = new Graphics();
+    drawStonePanel(bg, 0, 0, bw, 118, { fill: 0x12202a, border: ELEM_COLORS[el].gem, rivets: false });
+    const md = makeMiniDie(host.textures, el, chosenN, { tone: 'color', size: 52, mark: sp.mark });
+    md.position.set((bw - 52) * 0.5, 16);
+    const lb = makeText(`${el} · ${chosenN}点`, 16, ELEM_COLORS[el].gem, { bold: true });
+    lb.anchor.set(0.5, 0);
+    lb.position.set(bw * 0.5, 82);
+    card.addChild(bg, md, lb);
+    card.eventMode = 'static';
+    card.cursor = 'pointer';
+    card.on('pointerup', () => {
+      const r = host.engine.buyShopCurio(idx, 'refine', el, chosenN);
+      host.showToast(r.msg, 2.5);
+      if (r.ok) {
+        soundEngine.sample('charm', 0.48, 1.15);
+        soundEngine.tick(5, true);
+      }
+      host.setPendingRefineIdx(null);
+      host.setPendingRefineN(null);
+      host.setModal('shop');
+      host.rebuild();
+    });
+    layer.addChild(card);
+  });
+
+  const cancel = createButton({
+    w: 140,
+    h: 42,
+    label: '返回黑市',
+    fontSize: 15,
+    onClick: () => {
+      host.setPendingRefineIdx(null);
+      host.setPendingRefineN(null);
+      host.setModal('shop');
+      host.rebuild();
+    },
+  });
+  cancel.position.set(STAGE_W * 0.5 - 70, my + mh - 58);
+  layer.addChild(cancel);
+}
+
+/** 1:1 复刻 v14.2 法器施法弹窗（带实时前后变化预览！） */
+function buildRelicCastModal(layer: Container, host: ModalHost): void {
+  const run = host.engine.run;
+  const b = host.engine.battle;
+  if (run.bag === null) { host.setModal(null); return; }
+  const rel = RELICS[run.bag];
+  const needMin = rel.id === 5 ? 3 : (rel.id === 0 || rel.id === 2) ? 2 : 1;
+  const needMax = rel.id === 5 || rel.id === 1 ? 3 : (rel.id === 0 || rel.id === 2 || rel.id === 4) ? 2 : 1;
+
+  const mw = 860;
+  const mh = 430;
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const g = new Graphics();
+  drawStonePanel(g, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.jade });
+  g.eventMode = 'static';
+  layer.addChild(g);
+
+  const t = makeText(`施放法器【${rel.name}】  ·  ${rel.spell}`, 19, PALETTE.goldBright, { bold: true, wordWrapWidth: mw - 44 });
+  t.position.set(mx + 22, my + 18);
+  layer.addChild(t);
+
+  const board = [...b.keep, ...b.fresh];
+  const dSize = 78;
+  const gap = 12;
+  const sx = STAGE_W * 0.5 - (board.length * (dSize + gap) - gap) * 0.5;
+
+  board.forEach((die, i) => {
+    const pickIdx = host.relicTargets.indexOf(die.id);
+    const picked = pickIdx >= 0;
+    const vis = host.engine.visibleDie(die);
+    const tile = new Container();
+    tile.position.set(sx + i * (dSize + gap), my + 74);
+    const tg = new Graphics();
+    drawStonePanel(tg, 0, 0, dSize, dSize + 24, {
+      fill: picked ? 0x45351e : 0x121b22,
+      border: picked ? PALETTE.goldBright : ELEM_COLORS[vis.el].gem,
+      rivets: false,
+    });
+    tile.addChild(tg);
+    const md = makeMiniDie(host.textures, vis.el, vis.n, { size: 52, mark: vis.mark });
+    md.position.set((dSize - 52) * 0.5, 16);
+    tile.addChild(md);
+    const lbl = makeText(`${vis.el}${vis.n}`, 14, ELEM_COLORS[vis.el].gem, { bold: true });
+    lbl.anchor.set(0.5);
+    lbl.position.set(dSize * 0.5, dSize + 10);
+    tile.addChild(lbl);
+    if (picked) {
+      const ordBg = new Graphics();
+      ordBg.rect(dSize - 22, 2, 20, 20).fill({ color: 0xfcd36b });
+      const ordT = makeText(String(pickIdx + 1), 14, 0x2e180e, { bold: true });
+      ordT.anchor.set(0.5); ordT.position.set(dSize - 12, 12);
+      tile.addChild(ordBg, ordT);
+    }
+
+    tile.eventMode = 'static';
+    tile.cursor = 'pointer';
+    tile.on('pointerup', () => {
+      soundEngine.dieClickSfx('pick');
+      if (picked) host.setRelicTargets(host.relicTargets.filter((id) => id !== die.id));
+      else if (host.relicTargets.length < needMax) host.setRelicTargets([...host.relicTargets, die.id]);
+      else host.setRelicTargets([...host.relicTargets.slice(0, needMax - 1), die.id]);
+      host.setRelicParam(undefined);
+      host.rebuild();
+    });
+    layer.addChild(tile);
+  });
+
+  const chosenDice = host.relicTargets
+    .map((id) => board.find((d) => d.id === id))
+    .filter((d): d is Die => Boolean(d))
+    .map((d) => host.engine.visibleDie(d));
+
+  if (chosenDice.length > 0 && rel.id === 3) {
+    for (const [val, txt] of [[-1, '-1 点'], [1, '+1 点']] as Array<[number, string]>) {
+      const tn = chosenDice[0].n + val;
+      const pb = createButton({
+        w: 120,
+        h: 42,
+        label: txt,
+        disabled: tn < 1 || tn > 6,
+        gold: host.relicParam === val,
+        fontSize: 16,
+        onClick: () => { soundEngine.dieClickSfx('pick'); host.setRelicParam(val); host.rebuild(); },
+      });
+      pb.position.set(STAGE_W * 0.5 - 130 + (val > 0 ? 140 : 0), my + 196);
+      layer.addChild(pb);
+    }
+  } else if (chosenDice.length > 0 && rel.id === 4) {
+    ELEMENTS.forEach((el, i) => {
+      const pb = createButton({
+        w: 84,
+        h: 42,
+        label: el,
+        disabled: chosenDice.every((d) => d.el === el),
+        gold: host.relicParam === el,
+        accent: ELEM_COLORS[el].gem,
+        fontSize: 16,
+        onClick: () => { soundEngine.dieClickSfx('pick'); host.setRelicParam(el); host.rebuild(); },
+      });
+      pb.position.set(STAGE_W * 0.5 - 230 + i * 94, my + 196);
+      layer.addChild(pb);
+    });
+  }
+
+  // 实时前后变化骰面预览条（1:1 复刻 v14.2 `#predict`）
+  const needParam = (rel.id === 3 || rel.id === 4) && host.relicParam === undefined;
+  const enough = chosenDice.length >= needMin && !needParam;
+  const mods = enough ? transformDice(rel.id, chosenDice, host.relicParam) : {};
+  const changed = chosenDice.filter((d) => mods[d.id]);
+
+  if (changed.length > 0) {
+    const pairW = 136;
+    const psx = STAGE_W * 0.5 - (changed.length * pairW) * 0.5;
+    changed.forEach((d, i) => {
+      const out = { ...d, ...mods[d.id] };
+      const px = psx + i * pairW;
+      const pg = new Graphics();
+      drawStonePanel(pg, px, my + 258, pairW - 12, 54, { fill: 0x0c202a, border: 0x486a74, rivets: false });
+      const d1 = makeMiniDie(host.textures, d.el, d.n, { size: 36, mark: d.mark });
+      d1.position.set(px + 10, my + 266);
+      const ar = makeText('➔', 18, 0xffd978, { bold: true });
+      ar.position.set(px + 52, my + 272);
+      const d2 = makeMiniDie(host.textures, out.el, out.n, { size: 36, mark: out.tempMark || out.mark });
+      d2.position.set(px + 78, my + 266);
+      layer.addChild(pg, d1, ar, d2);
+    });
+  } else {
+    const hintStr = enough
+      ? '骰面没有变化，请重新指定目标'
+      : chosenDice.length >= needMin
+        ? '请点选上方变化参数'
+        : `请点选骰面目标（已选 ${chosenDice.length} / ${needMin === needMax ? needMax : `${needMin}~${needMax}`}）`;
+    const ht = makeText(hintStr, 17, 0x86ebc0, { bold: true });
+    ht.anchor.set(0.5);
+    ht.position.set(STAGE_W * 0.5, my + 284);
+    layer.addChild(ht);
+  }
+
+  const canOk = changed.length > 0;
+  const ok = createButton({
+    w: 164,
+    h: 46,
+    label: '确认施法',
+    gold: canOk,
+    disabled: !canOk,
+    fontSize: 17,
+    onClick: () => {
+      const r = host.engine.castRelic(chosenDice, host.relicParam);
+      host.showToast(r.msg, 2.2);
+      if (r.ok) {
+        soundEngine.sample('spellSound', 0.65, 1.05);
+        soundEngine.tick(5, true);
+      }
+      host.setModal(null);
+      host.rebuild();
+    },
+  });
+  ok.position.set(STAGE_W * 0.5 - 176, my + mh - 64);
+
+  const cancel = createButton({
+    w: 140,
+    h: 46,
+    label: '取消',
+    fontSize: 16,
+    onClick: () => { host.setModal(null); host.rebuild(); },
+  });
+  cancel.position.set(STAGE_W * 0.5 + 16, my + mh - 64);
+  layer.addChild(ok, cancel);
+}
