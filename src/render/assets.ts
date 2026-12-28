@@ -7,6 +7,7 @@ import {
   buildDetailedIconTexture,
   buildDiceSpinFrames,
   buildDiceToneVariants,
+  buildPipGlowTextures,
 } from './pixelArt';
 
 export interface GameTextures {
@@ -23,6 +24,8 @@ export interface GameTextures {
   diceMuted: Record<string, Texture>;
   /** 1:1 复刻 v14.2 掷骰空中翻滚的 0..6 帧半截拼接贴图 */
   diceSpin: Record<string, Texture[]>;
+  /** 五行同色高饱和点数高亮贴图（6× 基准分辨率 + 外发光晕，按 `火-6` 索引） */
+  pipGlow: Record<string, Texture>;
   lights: Record<number, Texture>;
   ui: Record<string, Texture>;
   charms: Record<number, Texture>;
@@ -71,7 +74,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
   }
 
   let loaded = 0;
-  const total = manifest.length + 21 + 30;
+  const total = manifest.length + 21 + 30 + 6;
   const bump = () => {
     loaded++;
     onProgress?.(Math.min(100, Math.round((loaded / total) * 100)));
@@ -98,6 +101,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     ...Array.from({ length: 10 }, (_, i) => loadHtmlImage(`./assets/foes/f${i}.png`).then((img) => { bump(); return img; })),
     ...Array.from({ length: 8 }, (_, i) => loadHtmlImage(`./assets/scenes/s${i}.webp`).then((img) => { bump(); return img; })),
     ...diceKeys.map((k) => loadHtmlImage(`./assets/dice/${k}.png`).then((img) => { bump(); return img; })),
+    ...Array.from({ length: 6 }, (_, i) => loadHtmlImage(`./assets/light/${i + 1}.png`).then((img) => { bump(); return img; })),
   ]);
 
   const [, rawAll] = await Promise.all([pixiPromise, rawPromise]);
@@ -108,8 +112,11 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     dice[k] = map[`dice_${k}`];
     rawDice[k] = rawAll[21 + idx];
   });
+  const rawLights: Record<number, HTMLImageElement> = {};
+  for (let n = 1; n <= 6; n++) rawLights[n] = rawAll[21 + diceKeys.length + (n - 1)];
   const diceSpin = buildDiceSpinFrames(rawDice, ELEMENTS);
   const { plain: dicePlain, muted: diceMuted } = buildDiceToneVariants(rawDice, ELEMENTS);
+  const pipGlow = buildPipGlowTextures(rawLights, ELEMENTS);
   const lights: Record<number, Texture> = {};
   for (let n = 1; n <= 6; n++) lights[n] = map[`light_${n}`];
 
@@ -133,6 +140,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     dicePlain,
     diceMuted,
     diceSpin,
+    pipGlow,
     lights,
     ui: {
       guide: map.ui_guide,

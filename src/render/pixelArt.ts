@@ -697,6 +697,90 @@ export function buildDiceToneVariants(
   return { plain, muted };
 }
 
+const PIP_GLOW_PAL: Record<string, { core: string; mid: string; glow: string }> = {
+  金: { core: '#fff282', mid: '#ffbe26', glow: '#ff9900' },
+  木: { core: '#a8ffd0', mid: '#24f08c', glow: '#00d46a' },
+  水: { core: '#b5f4ff', mid: '#2cc2ff', glow: '#0088ff' },
+  火: { core: '#ff9b85', mid: '#ff3b2e', glow: '#ff150e' },
+  土: { core: '#f0c9ff', mid: '#c45eff', glow: '#9c2bff' },
+};
+
+/**
+ * 离线烘焙「五行同色高饱和发光点数」贴图（6× 基准分辨率 + 16px 外发光安全边）：
+ * - 第一层：柔和扩散同色外光晕
+ * - 第二层：紧贴像素格的 2px 高饱和同色像素描边
+ * - 第三层：高饱和亮色点数本体 + 内芯微高光
+ * 零每帧滤镜开销，WebGL 直接作为普通 Sprite 合批渲染！
+ */
+export function buildPipGlowTextures(
+  rawLights: Record<number, HTMLImageElement>,
+  elements: readonly string[],
+): Record<string, Texture> {
+  const out: Record<string, Texture> = {};
+  const baseScale = 6;
+  const pad = 16;
+
+  const tintMask = (mask: HTMLImageElement, dw: number, dh: number, col: string): HTMLCanvasElement => {
+    const m = document.createElement('canvas');
+    m.width = dw;
+    m.height = dh;
+    const mc = m.getContext('2d')!;
+    mc.imageSmoothingEnabled = false;
+    mc.drawImage(mask, 0, 0, dw, dh);
+    mc.globalCompositeOperation = 'source-in';
+    mc.fillStyle = col;
+    mc.fillRect(0, 0, dw, dh);
+    return m;
+  };
+
+  for (const el of elements) {
+    const pal = PIP_GLOW_PAL[el] || PIP_GLOW_PAL['金'];
+    for (let n = 1; n <= 6; n++) {
+      const mask = rawLights[n];
+      const sw = mask?.naturalWidth || 15;
+      const sh = mask?.naturalHeight || 16;
+      const dw = sw * baseScale;
+      const dh = sh * baseScale;
+      const cv = document.createElement('canvas');
+      cv.width = dw + pad * 2;
+      cv.height = dh + pad * 2;
+      const ctx = cv.getContext('2d')!;
+
+      if (mask && mask.naturalWidth) {
+        const glowLayer = tintMask(mask, dw, dh, pal.glow);
+        const midLayer = tintMask(mask, dw, dh, pal.mid);
+        const coreLayer = tintMask(mask, dw, dh, pal.core);
+
+        // 1. 同色外发光晕（柔和扩散一圈）
+        ctx.save();
+        ctx.filter = 'blur(6px)';
+        ctx.globalAlpha = 0.95;
+        ctx.drawImage(glowLayer, pad, pad);
+        ctx.drawImage(glowLayer, pad, pad);
+        ctx.restore();
+
+        // 2. 紧贴像素格的 2px 高饱和同色描边（保留像素锐利度）
+        ctx.imageSmoothingEnabled = false;
+        for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2], [-1, -1], [1, 1], [-1, 1], [1, -1]]) {
+          ctx.globalAlpha = 0.72;
+          ctx.drawImage(midLayer, pad + dx, pad + dy);
+        }
+
+        // 3. 高饱和点数本体 + 内芯微高光
+        ctx.globalAlpha = 1;
+        ctx.drawImage(midLayer, pad, pad);
+        ctx.globalAlpha = 0.82;
+        ctx.drawImage(coreLayer, pad, pad - 1);
+      }
+
+      const tex = Texture.from(cv);
+      tex.source.scaleMode = 'linear';
+      out[`${el}-${n}`] = tex;
+    }
+  }
+  return out;
+}
+
 /** 每次加分时从数字像素轮廓顶缘瞬间迸发像素火星（1:1 复刻 v14.2 `burstDigitSparks`） */
 export function burstFlameSparks(state: FlameSurface, count = 6): void {
   const cols = state.cols;

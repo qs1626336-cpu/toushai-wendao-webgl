@@ -52,8 +52,8 @@ export const ZONES = {
   middle: { x: 282, y: 374, w: 878, h: 444 },
   tray: { x: 1160, y: 374, w: 460, h: 444 },
   trayCenter: { x: 1390, y: 586, r: 196 },
-  castOrigin: { x: 318, y: 454, size: 112, gap: 18 },
-  holdOrigin: { x: 468, y: 696, size: 96, gap: 22 },
+  castOrigin: { x: 318, y: 492, size: 112, gap: 18 },
+  holdOrigin: { x: 468, y: 696, size: 98, gap: 24 },
   freshRingR: 130,
   freshSize: 82,
 } as const;

@@ -50,14 +50,20 @@ const easeOutQuad = (t: number) => 1 - (1 - t) * (1 - t);
 const easeInQuad = (t: number) => t * t;
 const easeInOutQuad = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
-const STILL_TAGS: Record<number, string> = {
-  4: '时停 ①',
-  5: '时停 ②',
-  6: '终极时停 ③',
+const KILL_TAGS: Record<number, string> = {
+  4: '必杀',
+  5: '必杀',
+  6: '超必杀',
 };
 
 const SEAL_TIER_HEX = ['#67e2b3', '#bc9cff', '#ffbb43'];
 const SEAL_TIER_NUM = [0x67e2b3, 0xbc9cff, 0xffbb43];
+
+// 出骰区顶部唯一算分/终伤主舞台 & 骰下牌型条统一坐标（1620×818）
+const TALLY_STAGE_Y = 434; // 顶部主舞台：先燃「基础点数 × 倍率」，撞击消散后原地炸终伤大数字
+const FINAL_STAGE_Y = 414; // 6px 终伤大字 + 放大 19px 招式铭牌中心（铭牌底缘 y=482，距下方出骰槽 y=492 留 10px 净空）
+const BELOW_CAST_Y = 638;  // 5 颗出骰下方：平时提示/幸运铭牌，计分时放三段分色牌型灯条（y=618..658）
+const RESERVE_LINE_Y = 670;
 
 function animateMs(ms: number, fn: (q: number) => void): Promise<void> {
   return new Promise((resolve) => {
@@ -293,7 +299,7 @@ export class BattleScene extends Container {
     // 3. 直燃双焰算分图层（火焰画布与数字笔画按像素网格 0px 严丝合缝对齐，并共处 inner 容器同步缩放跳动）
     this.chipsFlame = createFlameSurface(52, 36, SLAB_PAL.chips, 'right');
     this.multFlame = createFlameSurface(52, 36, SLAB_PAL.mult, 'left');
-    this.finalFlame = createFlameSurface(74, 34, FINAL_TIERS[2].pal, 'center');
+    this.finalFlame = createFlameSurface(82, 34, FINAL_TIERS[2].pal, 'center');
 
     this.chipsFlameSp = new Sprite(this.chipsFlame.texture);
     this.chipsFlameSp.scale.set(4);
@@ -323,11 +329,11 @@ export class BattleScene extends Container {
     this.finalWrap.visible = false;
 
     const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
-    this.chipsWrap.position.set(midCx - 30, 620);
-    this.crossSp.position.set(midCx, 620);
-    this.multWrap.position.set(midCx + 30, 620);
-    // 与下方出骰区(y=458)留足 18px 净空，1:1 复刻 v14.2 破框大数字位置
-    this.finalWrap.position.set(midCx, 396);
+    // 顶部统一主舞台：双焰「点数 × 倍率」与撞击后的终伤大数字共用此处，先后切换绝不同屏重复
+    this.chipsWrap.position.set(midCx - 30, TALLY_STAGE_Y);
+    this.crossSp.position.set(midCx, TALLY_STAGE_Y);
+    this.multWrap.position.set(midCx + 30, TALLY_STAGE_Y);
+    this.finalWrap.position.set(midCx, FINAL_STAGE_Y);
     this.tallyLayer.addChild(this.chipsWrap, this.crossSp, this.multWrap, this.finalWrap);
     this.tallyLayer.visible = false;
 
@@ -423,53 +429,69 @@ export class BattleScene extends Container {
       this.engine.battle = this.engine.createBattleState(39);
       this.modal = null;
       this.rebuild();
-    } else if (mode === 'flames') {
+    } else if (mode === 'flames' || mode === 'final') {
       this.modal = null;
       this.engine.seedDice();
       this.engine.rollFresh(Date.now());
       this.engine.battle.keep = [
-        { id: 'k1', el: '水', n: 3 },
-        { id: 'k2', el: '火', n: 2 },
-        { id: 'k3', el: '木', n: 1 },
+        { id: 'k1', el: '金', n: 2 },
+        { id: 'k2', el: '木', n: 4 },
+        { id: 'k3', el: '土', n: 3 },
       ];
       this.engine.battle.fresh = [
-        { id: 'f1', el: '火', n: 4 },
-        { id: 'f2', el: '土', n: 4 },
-        { id: 'f3', el: '水', n: 4 },
-        { id: 'f4', el: '火', n: 1 },
-        { id: 'f5', el: '金', n: 6 },
+        { id: 'f1', el: '火', n: 6 },
+        { id: 'f2', el: '水', n: 5 },
+        { id: 'f3', el: '金', n: 1 },
+        { id: 'f4', el: '火', n: 3 },
+        { id: 'f5', el: '水', n: 2 },
       ];
-      this.engine.battle.selected = ['f1', 'f2', 'f3', 'k2', 'f4'];
+      this.engine.battle.selected = ['f1', 'f2', 'k2', 'k3', 'k1'];
       this.tallyActive = true;
       this.tallyLayer.visible = true;
       this.rebuild();
-      // 点亮前 3 颗 numGlow + 3 颗火 elGlow，并点亮高热双焰 + 破框终伤火焰！
-      this.castDiceNodes.forEach((item, i) => {
+      // 5 颗五行骰全部亮起对应元素色高饱和点数高亮，便于一次验收五色发光
+      this.castDiceNodes.forEach((item) => {
         const sh = item.node.getChildByLabel('shine');
         const re = item.node.getChildByLabel('resin') as Sprite | null;
-        const el = item.node.getChildByLabel('elRing');
-        if (i < 3 && sh) { sh.visible = true; sh.alpha = 1; if (re) re.tint = 0xccc4b4; }
-        if ((i === 0 || i === 3 || i === 4) && el) el.visible = true;
+        if (sh) { sh.visible = true; sh.alpha = 1; if (re) re.tint = 0xc8c0b4; }
       });
-      this.chipsFlame.cols = digitProfile('156');
-      this.chipsFlame.target = 0.85;
-      this.chipsFlame.cur = 0.85;
-      this.chipsNumSp.texture = getChunkyTexture('156', { scale: 4, outline: '#2e1905', shadow: '#4d2b0b', depth: 3, top: '#fff6cf', mid: '#f2c65e', bot: '#c4852b' });
-      this.chipsFlameSp.scale.set(4);
-      this.chipsFlameSp.position.set(24, 0);
-      this.chipsInner.scale.set(1.16);
+      // 在 5 颗出骰下方渲染三段分色牌型灯条（两个阶段都可见）
+      const hb = this.buildHandBreakdownBar('顺子', '五行齐全', '+2倍', true);
+      this.tableLayer.addChild(hb);
 
-      this.multFlame.cols = digitProfile('15');
-      this.multFlame.target = 0.85;
-      this.multFlame.cur = 0.85;
-      this.multNumSp.texture = getChunkyTexture('15', { scale: 4, outline: '#330a0a', shadow: '#571414', depth: 3, top: '#ffe4d4', mid: '#e66855', bot: '#b0332e' });
-      this.multFlameSp.scale.set(4);
-      this.multFlameSp.position.set(-24, 0);
-      this.multInner.scale.set(1.16);
+      if (mode === 'flames') {
+        // 阶段 1：顶部主舞台展示高热双焰「156 × 15」（终伤大数字尚未出现）
+        this.chipsWrap.visible = true;
+        this.multWrap.visible = true;
+        this.crossSp.visible = true;
+        this.finalWrap.visible = false;
+        this.chipsFlame.cols = digitProfile('156');
+        this.chipsFlame.target = 0.88;
+        this.chipsFlame.cur = 0.88;
+        this.chipsNumSp.texture = getChunkyTexture('156', { scale: 4, outline: '#2e1905', shadow: '#4d2b0b', depth: 3, top: '#fff6cf', mid: '#f2c65e', bot: '#c4852b' });
+        this.chipsFlameSp.scale.set(4);
+        this.chipsFlameSp.position.set(24, 0);
+        this.chipsInner.scale.set(1.22);
 
-      this.showFinalDamageBanner(2340, 4);
-      this.showCastBanner(4);
-      this.buildArenaHudOnly();
+        this.multFlame.cols = digitProfile('15');
+        this.multFlame.target = 0.88;
+        this.multFlame.cur = 0.88;
+        this.multNumSp.texture = getChunkyTexture('15', { scale: 4, outline: '#330a0a', shadow: '#571414', depth: 3, top: '#ffe4d4', mid: '#e66855', bot: '#b0332e' });
+        this.multFlameSp.scale.set(4);
+        this.multFlameSp.position.set(-24, 0);
+        this.multInner.scale.set(1.24);
+      } else {
+        // 阶段 2：双焰撞击消散后，顶部同一位置原地炸出终伤大数字与招式铭牌
+        this.chipsWrap.visible = false;
+        this.multWrap.visible = false;
+        this.crossSp.visible = false;
+        this.chipsFlame.target = 0;
+        this.multFlame.target = 0;
+        this.showFinalDamageBanner(2340, 4);
+        this.showCastBanner(4);
+        this.showHitDamageNumber(2340, 4);
+        this.buildArenaHudOnly();
+      }
     }
   }
 
@@ -497,11 +519,11 @@ export class BattleScene extends Container {
   private holdSlotRect(i: number): { x: number; y: number; cx: number; cy: number; size: number } {
     const m = ZONES.middle;
     const midX = m.x + m.w * 0.5;
-    const size = 98;
-    const gap = 24;
+    const size = ZONES.holdOrigin.size;
+    const gap = ZONES.holdOrigin.gap;
     const startX = midX - (size * 3 + gap * 2) * 0.5;
     const x = startX + i * (size + gap);
-    const y = 690;
+    const y = ZONES.holdOrigin.y;
     return { x, y, cx: x + size * 0.5, cy: y + size * 0.5, size };
   }
 
@@ -631,15 +653,15 @@ export class BattleScene extends Container {
       stepFlameSurface(this.finalFlame, this.elapsed, dt, true);
 
       const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
-      if (this.tallyShake > 0) {
+      if (this.tallyShake > 0 && this.chipsWrap.visible) {
         const amp = this.tallyShake === 3 ? 2.6 : this.tallyShake === 2 ? 1.5 : 0.85;
         const jx = (Math.random() - 0.5) * 2 * amp;
         const jy = (Math.random() - 0.5) * 2 * amp;
-        this.chipsWrap.position.set(midCx - 30 + jx, 620 + jy);
-        this.multWrap.position.set(midCx + 30 - jx, 620 - jy);
-      } else if (!this.busy) {
-        this.chipsWrap.position.set(midCx - 30, 620);
-        this.multWrap.position.set(midCx + 30, 620);
+        this.chipsWrap.position.set(midCx - 30 + jx, TALLY_STAGE_Y + jy);
+        this.multWrap.position.set(midCx + 30 - jx, TALLY_STAGE_Y - jy);
+      } else if (!this.busy && this.chipsWrap.visible) {
+        this.chipsWrap.position.set(midCx - 30, TALLY_STAGE_Y);
+        this.multWrap.position.set(midCx + 30, TALLY_STAGE_Y);
       }
     }
 
@@ -1211,20 +1233,20 @@ export class BattleScene extends Container {
     bg.rect(t.x, t.y + 7, t.w, 2).fill({ color: 0x3f5059 });
     this.tableLayer.addChild(bg);
 
-    // 1. 出骰区顶部标题栏
+    // 1. 出骰区顶部标题栏（居中于上方主舞台区，出牌后由双焰 / 终伤无缝接管）
     if (!this.tallyActive) {
       const cTitle = makeText('出骰区', 24, 0xf0ddb0, { bold: true });
-      cTitle.position.set(m.x + 34, t.y + 20);
+      cTitle.position.set(m.x + 34, t.y + 42);
       const cCnt = makeText(`${b.selected.length} / 5`, 20, PALETTE.textMuted, { bold: true });
-      cCnt.position.set(m.x + 124, t.y + 24);
+      cCnt.position.set(m.x + 124, t.y + 46);
       this.tableLayer.addChild(cTitle, cCnt);
 
       const sTag = makeText(this.lastCast ? '上次伤害' : '本次伤害', 18, 0xb6c4c9);
       sTag.anchor.set(1, 0);
-      sTag.position.set(m.x + m.w - 134, t.y + 26);
+      sTag.position.set(m.x + m.w - 134, t.y + 48);
       const sVal = makeText(this.lastCast ? String(this.lastCast.score.total) : '—', 32, PALETTE.goldBright, { bold: true });
       sVal.anchor.set(1, 0);
-      sVal.position.set(m.x + m.w - 34, t.y + 15);
+      sVal.position.set(m.x + m.w - 34, t.y + 37);
       this.tableLayer.addChild(sTag, sVal);
     }
 
@@ -1287,23 +1309,23 @@ export class BattleScene extends Container {
         bold: Boolean(b.lastEvents.length && this.formulaOverride === null),
       });
       fTxt.anchor.set(0.5);
-      fTxt.position.set(m.x + m.w * 0.5, 610);
+      fTxt.position.set(m.x + m.w * 0.5, BELOW_CAST_Y);
       this.formulaTextNode = fTxt;
       this.tableLayer.addChild(fTxt);
     }
 
     // 3. 存骰区 + 右侧「全部重洗 [coin] 2」按钮
     const rLine = new Graphics();
-    rLine.moveTo(m.x + 34, 662).lineTo(m.x + m.w - 34, 662).stroke({ color: 0x485a63, width: 2 });
+    rLine.moveTo(m.x + 34, RESERVE_LINE_Y).lineTo(m.x + m.w - 34, RESERVE_LINE_Y).stroke({ color: 0x485a63, width: 2 });
     const midX = m.x + m.w * 0.5;
-    rLine.rect(midX - 5, 657, 10, 10).fill({ color: 0xb8975c });
+    rLine.rect(midX - 5, RESERVE_LINE_Y - 5, 10, 10).fill({ color: 0xb8975c });
     this.tableLayer.addChild(rLine);
 
     const visibleKept = b.keep.filter((d) => !this.hiddenDieIds.has(d.id) && !b.selected.includes(d.id)).length;
     const hTitle = makeText('存骰区', 24, b.phase === 'seed' ? 0xffe9a8 : 0xf0ddb0, { bold: true });
-    hTitle.position.set(m.x + 36, 706);
+    hTitle.position.set(m.x + 36, 712);
     const hCnt = makeText(`${visibleKept} / 3`, 19, PALETTE.textMuted, { bold: true });
-    hCnt.position.set(m.x + 38, 742);
+    hCnt.position.set(m.x + 38, 748);
     this.tableLayer.addChild(hTitle, hCnt);
 
     this.holdPulseGfx = new Graphics();
@@ -1346,7 +1368,7 @@ export class BattleScene extends Container {
           this.rebuild();
         },
       });
-      washBtn.position.set(m.x + m.w - 184, 715);
+      washBtn.position.set(m.x + m.w - 184, 721);
       this.tableLayer.addChild(washBtn);
     }
 
@@ -1517,23 +1539,15 @@ export class BattleScene extends Container {
       sp.label = 'resin';
       c.addChild(sp);
 
-      // 计分高亮点数光罩 (`assets/light/1..6.png` + 暖橙描边回影，复刻 v14.2 drop-shadow(#ff8d20))
-      const shineWrap = new Container();
-      shineWrap.visible = false;
-      shineWrap.alpha = 0;
-      shineWrap.label = 'shine';
-      const shineBack = new Sprite(this.textures.lights[die.n]);
-      shineBack.anchor.set(0.5);
-      shineBack.scale.set(sc * 1.06);
-      shineBack.position.set(1.5, -size * 0.04 + 1.5);
-      shineBack.tint = 0xff8d20;
-      const shine = new Sprite(this.textures.lights[die.n]);
+      // 计分高亮点数光罩：对应五行元素色高饱和高亮 + 同色外发光晕（按 6× 基准精准 0px 对齐骰面）
+      const shine = new Sprite(this.textures.pipGlow[dieKey(die.el, die.n)] ?? this.textures.lights[die.n]);
       shine.anchor.set(0.5);
-      shine.scale.set(sc);
+      shine.scale.set(this.textures.pipGlow[dieKey(die.el, die.n)] ? sc / 6 : sc);
       shine.position.set(0, -size * 0.04);
-      shine.tint = 0xfff6a8;
-      shineWrap.addChild(shineBack, shine);
-      c.addChild(shineWrap);
+      shine.visible = false;
+      shine.alpha = 0;
+      shine.label = 'shine';
+      c.addChild(shine);
 
       // 底部五行铭牌 (`sealBadge`)
       const badge = new Container();
@@ -2055,10 +2069,10 @@ export class BattleScene extends Container {
     const quiet = bodies.filter((b) => !reward.ids.includes(b.die.id));
     quiet.forEach((b) => { b.node.alpha = 0.46; });
 
-    // 中央结算铭牌
+    // 中央结算铭牌（位于 5 颗出骰下方）
     const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
     const plaque = new Container();
-    plaque.position.set(midCx, 610);
+    plaque.position.set(midCx, BELOW_CAST_Y);
     const labelStr = `${reward.names}${reward.charBonus ? ` (玄符+${reward.charBonus})` : ''}`;
     const lTxt = makeText(labelStr, 20, 0xffe99e, { bold: true });
     const vSp = new Sprite(getChunkyTexture(`+${reward.value}`, { scale: 3, outline: '#3b1d05', top: '#fffce0', mid: '#ffd966', bot: '#d48d28' }));
@@ -2103,7 +2117,7 @@ export class BattleScene extends Container {
 
     // 生成飞行金徽 `+value` + 4 颗金色尾迹光球 (`coinTrail`) 弧线飞入左上角购买点！
     const sx = midCx;
-    const sy = 610;
+    const sy = BELOW_CAST_Y;
     const ex = this.moneyCardCenter.x;
     const ey = this.moneyCardCenter.y;
     const mx = (sx + ex) * 0.5;
@@ -2508,12 +2522,18 @@ export class BattleScene extends Container {
     this.chipsGrowScale = 1;
     this.multGrowScale = 1;
     const midCx = ZONES.middle.x + ZONES.middle.w * 0.5;
-    this.chipsWrap.position.set(midCx - 30, 620);
-    this.multWrap.position.set(midCx + 30, 620);
+    this.chipsWrap.position.set(midCx - 30, TALLY_STAGE_Y);
+    this.crossSp.position.set(midCx, TALLY_STAGE_Y);
+    this.multWrap.position.set(midCx + 30, TALLY_STAGE_Y);
+    this.chipsWrap.visible = true;
+    this.multWrap.visible = true;
+    this.crossSp.visible = true;
     this.chipsWrap.alpha = 1;
     this.multWrap.alpha = 1;
+    this.crossSp.alpha = 1;
     this.chipsWrap.scale.set(1);
     this.multWrap.scale.set(1);
+    this.crossSp.scale.set(1);
     this.rebuild();
 
     // 调用无头核心引擎计算本手结果
@@ -2521,34 +2541,16 @@ export class BattleScene extends Container {
     this.lastCast = outcome;
     const r = outcome.score;
 
-    // 1. 顶部 3 段独立分色牌型灯条（初始暗淡，随计分推进逐段点亮弹跳！）
-    const hb = new Container();
-    const m = ZONES.middle;
-    const hbY = ZONES.table.y + 16;
-    const hbG = new Graphics();
-    drawStonePanel(hbG, m.x + 34, hbY, m.w - 68, 42, { fill: 0x121b21, border: 0x4b5e67, rivets: false, alpha: 0.92 });
-    const segW = (m.w - 68) / 3;
-    hbG.rect(m.x + 34 + segW, hbY + 11, 1.5, 20).fill({ color: 0x3c4e57 });
-    hbG.rect(m.x + 34 + segW * 2, hbY + 11, 1.5, 20).fill({ color: 0x3c4e57 });
-    hb.addChild(hbG);
-
-    const makeSeg = (idx: number, tag: string, val: string, litColor: number) => {
-      const box = new Container();
-      box.position.set(m.x + 34 + segW * (idx + 0.5), hbY + 21);
-      const t1 = makeText(tag, 14, 0x8ba8a8);
-      const t2 = makeText(val, 18, litColor, { bold: true });
-      const segGap = 10;
-      const tw = t1.width + segGap + t2.width;
-      t1.anchor.set(0, 0.5); t1.position.set(-tw * 0.5, 0);
-      t2.anchor.set(0, 0.5); t2.position.set(-tw * 0.5 + t1.width + segGap, 0);
-      box.addChild(t1, t2);
-      box.alpha = 0.34;
-      hb.addChild(box);
-      return box;
-    };
-    const segP = makeSeg(0, '点数', r.pScore || r.pMult ? r.pName : '散点', 0x9ce6fb);
-    const segE = makeSeg(1, '五行', r.eScore ? r.eName : '无', 0x95ecc1);
-    const segC = makeSeg(2, '复合', r.combo ? `+${r.bonus}倍` : '未达成', 0xf5d57d);
+    // 1. 位于 5 颗出骰下方的 3 段独立分色牌型灯条（初始暗淡，随计分推进逐段点亮弹跳，终伤炸出后仍保留可见）
+    const hb = this.buildHandBreakdownBar(
+      r.pScore || r.pMult ? r.pName : '散点',
+      r.eScore ? r.eName : '无',
+      r.combo ? `+${r.bonus}倍` : '未达成',
+      false,
+    );
+    const segP = hb.getChildByLabel('seg0') as Container;
+    const segE = hb.getChildByLabel('seg1') as Container;
+    const segC = hb.getChildByLabel('seg2') as Container;
     this.tableLayer.addChild(hb);
 
     const lightSeg = (seg: Container, col: number) => {
@@ -2650,8 +2652,8 @@ export class BattleScene extends Container {
       bumpSlab('chips', -5, r.pScore >= 40);
       bumpSlab('mult', 5, r.pMult >= 6);
       syncHeat();
-      this.spawnStars(this.chipsWrap.x - 36, 620, 0xebd07c, 8);
-      this.spawnStars(this.multWrap.x + 36, 620, 0xde8d59, 8);
+      this.spawnStars(this.chipsWrap.x - 36, TALLY_STAGE_Y, 0xebd07c, 8);
+      this.spawnStars(this.multWrap.x + 36, TALLY_STAGE_Y, 0xde8d59, 8);
       soundEngine.tick(seq++, false);
       await delay(290);
     }
@@ -2662,8 +2664,8 @@ export class BattleScene extends Container {
       bumpSlab('chips', -5, r.eScore >= 40);
       bumpSlab('mult', 5, r.eMult >= 6);
       syncHeat();
-      this.spawnStars(this.chipsWrap.x - 36, 620, 0x8ff5bd, 8);
-      this.spawnStars(this.multWrap.x + 36, 620, 0xde8d59, 8);
+      this.spawnStars(this.chipsWrap.x - 36, TALLY_STAGE_Y, 0x8ff5bd, 8);
+      this.spawnStars(this.multWrap.x + 36, TALLY_STAGE_Y, 0xde8d59, 8);
       soundEngine.tick(seq++, true);
       await delay(290);
     }
@@ -2673,7 +2675,7 @@ export class BattleScene extends Container {
       drawMult(curMult);
       bumpSlab('mult', 5, true);
       syncHeat();
-      this.spawnStars(this.multWrap.x + 36, 620, 0xffe287, 14);
+      this.spawnStars(this.multWrap.x + 36, TALLY_STAGE_Y, 0xffe287, 14);
       soundEngine.tick(seq++, true);
       await delay(260);
     }
@@ -2742,7 +2744,7 @@ export class BattleScene extends Container {
       );
       pSp.anchor.set(0.5);
       pop.addChild(pSp);
-      this.spawnPop(pop, item.cx, item.cy - 54, 0.56, -42, 1.24);
+      this.spawnPop(pop, item.cx, item.cy - 44, 0.54, -26, 1.2);
       this.spawnStars(item.cx, item.cy, inE && !inP ? gemCol.gem : 0xf5cc62, 9);
       soundEngine.tick(seq++, inE && !inP);
       await delay(Math.max(125, 200 - seq * 8));
@@ -2760,7 +2762,7 @@ export class BattleScene extends Container {
         const mSp = new Sprite(getChunkyTexture(mTxt || '+2', { scale: 3, outline: '#3b0909', shadow: '#631212', top: '#fff5e8', mid: '#ff866b', bot: '#cc362b' }));
         mSp.anchor.set(0.5);
         mp.addChild(mSp);
-        this.spawnPop(mp, item.cx, item.cy - 68, 0.58, -46, 1.28);
+        this.spawnPop(mp, item.cx, item.cy - 54, 0.56, -28, 1.22);
         this.spawnStars(item.cx, item.cy, 0xff7c63, mb.xMult > 1 ? 15 : 9);
         soundEngine.tick(seq++, true);
         await delay(180);
@@ -2784,33 +2786,45 @@ export class BattleScene extends Container {
         if (ef.xMult > 1) curMult = +(curMult * ef.xMult).toFixed(4);
         drawMult(curMult);
         bumpSlab('mult', ef.xMult > 1 ? 6 : 5, ef.xMult > 1 || ef.addMult >= 6);
-        if (ef.xMult > 1) this.spawnStars(this.multWrap.x + 36, 620, 0xf0a46e, 16);
+        if (ef.xMult > 1) this.spawnStars(this.multWrap.x + 36, TALLY_STAGE_Y, 0xf0a46e, 16);
       }
       syncHeat();
       await visual;
     }
 
-    // 4. 左右双焰向中央撞击合并 → 破框炸出 7 档结算大数字！
+    // 4. 左右双焰向中央猛撞合体 → 双焰与乘号立即消散 → 同一主舞台原地炸出 7 档结算大数字（绝不同屏重复）！
     this.tallyShake = 0;
-    await animateMs(310, (q) => {
-      const p = q < 0.62 ? q / 0.62 : 1 - (q - 0.62) / 0.38;
-      this.chipsWrap.position.set(midCx - 30 + 62 * p, 620 - 14 * p);
-      this.multWrap.position.set(midCx + 30 - 62 * p, 620 - 14 * p);
-      this.chipsWrap.scale.set(lerp(1, 0.72, p));
-      this.multWrap.scale.set(lerp(1, 0.72, p));
-      this.chipsWrap.alpha = lerp(1, 0.28, p);
-      this.multWrap.alpha = lerp(1, 0.28, p);
+    const tier = powerOf(r.total);
+    const tCfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
+    await animateMs(230, (q) => {
+      const p = easeInQuad(q);
+      this.chipsWrap.position.set(midCx - 30 + 68 * p, TALLY_STAGE_Y - 6 * p);
+      this.multWrap.position.set(midCx + 30 - 68 * p, TALLY_STAGE_Y - 6 * p);
+      this.chipsWrap.scale.set(lerp(1, 0.56, p));
+      this.multWrap.scale.set(lerp(1, 0.56, p));
+      this.chipsWrap.alpha = lerp(1, 0, p);
+      this.multWrap.alpha = lerp(1, 0, p);
+      this.crossSp.scale.set(lerp(1, 0.25, p));
+      this.crossSp.alpha = lerp(1, 0, p);
     });
-    this.chipsWrap.position.set(midCx - 30, 620);
-    this.multWrap.position.set(midCx + 30, 620);
+    // 撞击瞬间清空双焰与乘号（保留骰下三段牌型灯条清晰可读）
+    this.chipsWrap.visible = false;
+    this.multWrap.visible = false;
+    this.crossSp.visible = false;
+    this.chipsFlame.target = 0;
+    this.chipsFlame.cur = 0;
+    this.multFlame.target = 0;
+    this.multFlame.cur = 0;
+    this.chipsWrap.position.set(midCx - 30, TALLY_STAGE_Y);
+    this.multWrap.position.set(midCx + 30, TALLY_STAGE_Y);
     this.chipsWrap.scale.set(1);
     this.multWrap.scale.set(1);
     this.chipsWrap.alpha = 1;
     this.multWrap.alpha = 1;
+    this.crossSp.scale.set(1);
+    this.crossSp.alpha = 1;
 
-    hb.alpha = 0;
-    const tier = powerOf(r.total);
-    const tCfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
+    this.spawnStars(midCx, TALLY_STAGE_Y, tCfg.pBd, 20);
     this.showFinalDamageBanner(r.total, tier);
     this.showCastBanner(tier);
     this.buildArenaHudOnly();
@@ -2899,6 +2913,39 @@ export class BattleScene extends Container {
     this.rebuild();
   }
 
+  private buildHandBreakdownBar(pText: string, eText: string, cText: string, allLit: boolean): Container {
+    const hb = new Container();
+    const m = ZONES.middle;
+    const hbH = 40;
+    const hbY = BELOW_CAST_Y - hbH * 0.5;
+    const hbG = new Graphics();
+    drawStonePanel(hbG, m.x + 34, hbY, m.w - 68, hbH, { fill: 0x121b21, border: 0x4b5e67, rivets: false, alpha: 0.92 });
+    const segW = (m.w - 68) / 3;
+    hbG.rect(m.x + 34 + segW, hbY + 10, 1.5, 20).fill({ color: 0x3c4e57 });
+    hbG.rect(m.x + 34 + segW * 2, hbY + 10, 1.5, 20).fill({ color: 0x3c4e57 });
+    hb.addChild(hbG);
+
+    const makeSeg = (idx: number, tag: string, val: string, litColor: number) => {
+      const box = new Container();
+      box.label = `seg${idx}`;
+      box.position.set(m.x + 34 + segW * (idx + 0.5), hbY + hbH * 0.5);
+      const t1 = makeText(tag, 14, 0x8ba8a8);
+      const t2 = makeText(val, 18, litColor, { bold: true });
+      const segGap = 10;
+      const tw = t1.width + segGap + t2.width;
+      t1.anchor.set(0, 0.5); t1.position.set(-tw * 0.5, 0);
+      t2.anchor.set(0, 0.5); t2.position.set(-tw * 0.5 + t1.width + segGap, 0);
+      box.addChild(t1, t2);
+      box.alpha = allLit ? 1 : 0.34;
+      hb.addChild(box);
+      return box;
+    };
+    makeSeg(0, '点数', pText, 0x9ce6fb);
+    makeSeg(1, '五行', eText, 0x95ecc1);
+    makeSeg(2, '复合', cText, 0xf5d57d);
+    return hb;
+  }
+
   private buildArenaHudOnly(): void {
     this.arenaHudLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
     this.buildArenaHud();
@@ -2910,8 +2957,9 @@ export class BattleScene extends Container {
       if (c !== this.finalFlameSp) c.destroy({ children: true });
     });
 
+    // 结算终伤大数字（6px 协调巨字，7 位+ 5px）+ 放大 19px 招式铭牌，比例饱满匀称
     const formatted = Math.round(total).toLocaleString('en-US');
-    const sc = formatted.length >= 7 ? 4 : 5;
+    const sc = formatted.length >= 7 ? 5 : 6;
     this.finalFlame.pal = cfg.pal;
     this.finalFlame.cols = digitProfile(formatted);
     this.finalFlame.target = cfg.flame;
@@ -2928,14 +2976,16 @@ export class BattleScene extends Container {
     numSp.position.set(0, -14);
     this.finalWrap.addChild(numSp);
 
-    const pillW = 144;
-    const pillH = 26;
-    const pg = new Graphics();
-    pg.rect(-pillW * 0.5, 18, pillW, pillH).fill({ color: cfg.pBg });
-    pg.rect(-pillW * 0.5, 18, pillW, pillH).stroke({ color: cfg.pBd, width: 2 });
-    const pt = makeText(`◆ ${SPELLS[tier] || '飞剑'} ◆`, 14, cfg.pFg, { bold: true });
+    const pt = makeText(`◆  ${SPELLS[tier] || '飞剑'}  ◆`, 19, cfg.pFg, { bold: true });
     pt.anchor.set(0.5);
-    pt.position.set(0, 31);
+    const pillW = Math.max(182, Math.round(pt.width + 40));
+    const pillH = 34;
+    const pillY = 34;
+    const pg = new Graphics();
+    pg.rect(-pillW * 0.5, pillY, pillW, pillH).fill({ color: cfg.pBg });
+    pg.rect(-pillW * 0.5, pillY, pillW, pillH).stroke({ color: cfg.pBd, width: 2.5 });
+    pg.rect(-pillW * 0.5 + 2, pillY + 2, pillW - 4, 2).fill({ color: 0xffffff, alpha: 0.22 });
+    pt.position.set(0, pillY + pillH * 0.5);
     this.finalWrap.addChild(pg, pt);
 
     this.finalWrap.visible = true;
@@ -2944,17 +2994,17 @@ export class BattleScene extends Container {
       if (q < 0.2) {
         const p = q / 0.2;
         this.finalWrap.alpha = p;
-        this.finalWrap.scale.set(lerp(1.75, 0.92, p));
-        this.finalWrap.rotation = (lerp(-5, 2, p) * Math.PI) / 180;
+        this.finalWrap.scale.set(lerp(1.62, 0.94, p));
+        this.finalWrap.rotation = (lerp(-4.5, 1.8, p) * Math.PI) / 180;
       } else if (q < 0.6) {
         const p = (q - 0.2) / 0.4;
         this.finalWrap.alpha = 1;
-        this.finalWrap.scale.set(lerp(0.92, 1.06, p));
-        this.finalWrap.rotation = (lerp(2, -1, p) * Math.PI) / 180;
+        this.finalWrap.scale.set(lerp(0.94, 1.07, p));
+        this.finalWrap.rotation = (lerp(1.8, -0.8, p) * Math.PI) / 180;
       } else {
         const p = (q - 0.6) / 0.4;
-        this.finalWrap.scale.set(lerp(1.06, 0.96, p));
-        this.finalWrap.rotation = (lerp(-1, 0, p) * Math.PI) / 180;
+        this.finalWrap.scale.set(lerp(1.07, 1.0, p));
+        this.finalWrap.rotation = (lerp(-0.8, 0, p) * Math.PI) / 180;
       }
     });
   }
@@ -2965,20 +3015,49 @@ export class BattleScene extends Container {
     this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
     const cx = a.x + a.w * 0.5;
     const cy = a.y + 42;
-    const bw = 320;
-    const bh = 50;
     const wrap = new Container();
     wrap.position.set(cx, cy);
+
+    const killTag = KILL_TAGS[tier];
+    const nameTxt = makeText(SPELLS[tier] || '飞剑', 24, cfg.top, { bold: true, stroke: 0x091015 });
+    nameTxt.anchor.set(0, 0.5);
+    const lDia = makeText('◆', 18, cfg.pBd, { bold: true });
+    lDia.anchor.set(0, 0.5);
+    const rDia = makeText('◆', 18, cfg.pBd, { bold: true });
+    rDia.anchor.set(0, 0.5);
+
+    const tagTxt = killTag ? makeText(killTag, 14, cfg.pBd, { bold: true }) : null;
+    const tagBoxW = tagTxt ? Math.round(tagTxt.width + 18) : 0;
+    const innerW = lDia.width + 14 + nameTxt.width + (tagTxt ? 12 + tagBoxW : 0) + 14 + rDia.width;
+    const bw = Math.max(236, Math.round(innerW + 52));
+    const bh = 50;
+
     const bg = new Graphics();
     bg.rect(-bw * 0.5, -bh * 0.5, bw, bh).fill({ color: cfg.pBg, alpha: 0.94 });
     bg.rect(-bw * 0.5, -bh * 0.5, bw, 2).fill({ color: cfg.pBd });
     bg.rect(-bw * 0.5, bh * 0.5 - 3, bw, 3).fill({ color: cfg.pBd });
     wrap.addChild(bg);
 
-    const stillTag = STILL_TAGS[tier] ? `  [${STILL_TAGS[tier]}]` : '';
-    const txt = makeText(`◆  ${SPELLS[tier]}${stillTag}  ◆`, 24, cfg.top, { bold: true, stroke: 0x091015 });
-    txt.anchor.set(0.5);
-    wrap.addChild(txt);
+    let ox = -innerW * 0.5;
+    lDia.position.set(ox, 0);
+    ox += lDia.width + 14;
+    nameTxt.position.set(ox, 0);
+    ox += nameTxt.width;
+    wrap.addChild(lDia, nameTxt);
+
+    if (tagTxt) {
+      ox += 12;
+      const tb = new Graphics();
+      tb.rect(ox, -13, tagBoxW, 26).fill({ color: 0x08131c, alpha: 0.9 });
+      tb.rect(ox, -13, tagBoxW, 26).stroke({ color: cfg.pBd, width: 2 });
+      tagTxt.anchor.set(0.5);
+      tagTxt.position.set(ox + tagBoxW * 0.5, 0);
+      wrap.addChild(tb, tagTxt);
+      ox += tagBoxW;
+    }
+
+    rDia.position.set(ox + 14, 0);
+    wrap.addChild(rDia);
     this.castBanner.addChild(wrap);
 
     this.addSpring(wrap, 0.22, (q) => {
@@ -2987,34 +3066,48 @@ export class BattleScene extends Container {
     });
   }
 
+  /** 战场怪物身侧专属 RPG 扣血跳字（清爽干脆、不与下方结算巨字雷同，把视觉重心留给剑阵特效） */
   private showHitDamageNumber(total: number, tier: number): void {
-    const cfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
     const a = ZONES.arena;
     this.hitBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
     const str = '-' + Math.round(total).toLocaleString('en-US');
-    const sp = new Sprite(
-      getChunkyTexture(str, { scale: str.length >= 7 ? 4 : 5, gap: 1, outline: cfg.out, shadow: cfg.sh, depth: 3, top: cfg.top, mid: cfg.mid, bot: cfg.bot }),
-    );
-    sp.anchor.set(0.5);
-    const baseY = a.y + 186;
-    sp.position.set(a.x + a.w * 0.5, baseY);
-    this.hitBanner.addChild(sp);
+    const isHeavy = tier >= 4;
+    const fontSize = tier >= 5 ? 42 : isHeavy ? 38 : tier >= 2 ? 35 : 32;
+    const fillCol = isHeavy ? 0xffcb5c : 0xff5a4f;
 
-    this.addSpring(sp, 0.42, (q) => {
-      if (q < 0.24) {
-        const p = q / 0.24;
-        sp.alpha = p;
-        sp.scale.set(lerp(1.75, 0.92, p));
-        sp.y = baseY + lerp(8, -4, p);
-      } else if (q < 0.56) {
-        const p = (q - 0.24) / 0.32;
-        sp.alpha = 1;
-        sp.scale.set(lerp(0.92, 1.05, p));
-        sp.y = baseY + lerp(-4, 0, p);
+    const wrap = new Container();
+    // 紧贴怪物（x≈1363）左肩上方跳出，既明确归属怪物受击，又不挡中央战斗大招特效、不撞右上血条
+    const baseX = a.x + a.w * 0.765;
+    const baseY = a.y + 198;
+    wrap.position.set(baseX, baseY);
+
+    const sh = makeText(str, fontSize, 0x160406, { bold: true, stroke: 0x160406 });
+    sh.anchor.set(0.5);
+    sh.position.set(2, 4);
+    sh.alpha = 0.88;
+
+    const txt = makeText(str, fontSize, fillCol, { bold: true, stroke: 0x26070a });
+    txt.anchor.set(0.5);
+
+    wrap.addChild(sh, txt);
+    this.hitBanner.addChild(wrap);
+
+    this.addSpring(wrap, 0.62, (q) => {
+      if (q < 0.22) {
+        const p = easeOutQuad(q / 0.22);
+        wrap.alpha = Math.min(1, p * 1.6);
+        wrap.scale.set(lerp(0.65, 1.32, p));
+        wrap.position.set(baseX - 10 * p, baseY - 26 * p);
+      } else if (q < 0.55) {
+        const p = (q - 0.22) / 0.33;
+        wrap.alpha = 1;
+        wrap.scale.set(lerp(1.32, 1.0, easeOutQuad(p)));
+        wrap.position.set(baseX - lerp(10, 20, p), baseY - lerp(26, 40, easeOutQuad(p)));
       } else {
-        const p = (q - 0.56) / 0.44;
-        sp.scale.set(lerp(1.05, 1.0, p));
-        sp.y = baseY;
+        const p = (q - 0.55) / 0.45;
+        wrap.scale.set(1.0);
+        wrap.position.set(baseX - lerp(20, 26, p), baseY - lerp(40, 52, p));
+        wrap.alpha = lerp(1, 0.92, p);
       }
     });
   }
