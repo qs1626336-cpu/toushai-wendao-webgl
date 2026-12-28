@@ -190,4 +190,36 @@ test('character mechanics: 玄符道 bonus coins, 灵光刃 5s/3s speed mult, �
   engCurse.rollFresh(3000);
   const mistHits = engCurse.battle.fresh.filter((d) => d.blinded);
   assert.ok(mistHits.length >= 1 && mistHits.every((d) => d.blindedMode === 'pips'));
+
+  // 双修功（方案 B）：两对 +1 倍率、仅两对生效、保留借假修真联动、非两对减半（向下取整）
+  const sxRun = freshRun('xuanfu', 0);
+  sxRun.charms = [12];
+  const twoPairHand = [
+    { id: '金-2', el: '金' as const, n: 2 },
+    { id: '木-2', el: '木' as const, n: 2 },
+    { id: '水-5', el: '水' as const, n: 5 },
+    { id: '火-5', el: '火' as const, n: 5 },
+    { id: '土-1', el: '土' as const, n: 1 },
+  ];
+  const onePairHand = [
+    { id: '金-2', el: '金' as const, n: 2 },
+    { id: '木-2', el: '木' as const, n: 2 },
+    { id: '水-3', el: '水' as const, n: 3 },
+    { id: '火-4', el: '火' as const, n: 4 },
+    { id: '土-6', el: '土' as const, n: 6 },
+  ];
+  const s1 = calcHand(twoPairHand, sxRun, dummyState);
+  assert.equal(s1.nextShuangxiu, 1);
+  assert.ok(s1.effects.some((e) => e.id === 12 && e.addMult === 1));
+  sxRun.shuangxiu = 5;
+  const s2 = calcHand(onePairHand, sxRun, dummyState);
+  assert.equal(s2.nextShuangxiu, 2); // floor(5 / 2) = 2
+  assert.equal(s2.effects.some((e) => e.id === 12), false); // 一对不再生效
+  // 保留「双修功 + 借假修真」联动：两对化作三带二依然 +1 且享受累积倍率
+  sxRun.charms = [12, 16];
+  sxRun.shuangxiu = 4;
+  const s3 = calcHand(twoPairHand, sxRun, dummyState);
+  assert.equal(s3.pName, '三带二');
+  assert.equal(s3.nextShuangxiu, 5);
+  assert.ok(s3.effects.some((e) => e.id === 12 && e.addMult === 5));
 });

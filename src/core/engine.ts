@@ -616,7 +616,13 @@ export class GameEngine {
     this.battle.prev = score.pName;
     this.battle.chain = score.chain;
     this.battle.pair = dieCount(kept, 'n') >= 2;
-    if (score.grewShuangxiu) this.run.shuangxiu = score.nextShuangxiu;
+    const prevShuangxiu = this.run.shuangxiu || 0;
+    if (score.nextShuangxiu !== prevShuangxiu) {
+      this.run.shuangxiu = score.nextShuangxiu;
+      if (score.nextShuangxiu < prevShuangxiu) {
+        events.push(`双修功中断：累积倍率减半（+${prevShuangxiu} → +${score.nextShuangxiu}）`);
+      }
+    }
     this.run.bestHit = Math.max(this.run.bestHit || 0, score.total);
     this.profile.records.bestHit = Math.max(this.profile.records.bestHit, score.total);
 

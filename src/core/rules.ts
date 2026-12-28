@@ -344,7 +344,7 @@ export const CHARMS: CharmDef[] = (
     ['天地共鸣', 2, '触发复合牌型时，最终总倍率 ×1.5。'],
     ['六阳真火', 0, '计分骰中每有 1 颗 5 点或 6 点，+15 基础点、+1 倍率。'],
     ['聚宝盆', 0, '当前每持有 10 购买点，出手 +2 倍率（最高 +10 倍率）。'],
-    ['双修功', 1, '每次打出两对，本轮试炼永久 +2 倍率；一对或两对均享受累积倍率。'],
+    ['双修功', 1, '每次打出两对永久 +1 倍率（仅两对生效，含借假修真）；若中途打出其他牌型，累积倍率减半。'],
     ['阴阳合璧', 1, '打出的 5 颗骰子全为奇数或全为偶数时，+40 基础点、+6 倍率。'],
     ['一元复始', 1, '打出属性三带二、四同属性或五同属性时，总倍率 ×1.5。'],
     ['万法归宗', 1, '打出三带二时总倍率 ×1.5；四同点或五同点时总倍率 ×2。'],
@@ -637,8 +637,14 @@ export function calcHand(
   const highPips = r.pipIndices.filter((i) => dice[i].n >= 5).length;
   const allOdd = dice.every((d) => d.n % 2 === 1);
   const allEven = dice.every((d) => d.n % 2 === 0);
-  const grewShuangxiu = activeCharms.includes(12) && rawPName === '两对';
-  const nextShuangxiu = (owner.shuangxiu || 0) + (grewShuangxiu ? 2 : 0);
+  const hasActiveShuangxiu = activeCharms.includes(12);
+  const grewShuangxiu = hasActiveShuangxiu && rawPName === '两对';
+  const prevShuangxiu = owner.shuangxiu || 0;
+  const nextShuangxiu = !hasActiveShuangxiu
+    ? prevShuangxiu
+    : grewShuangxiu
+      ? prevShuangxiu + 1
+      : Math.floor(prevShuangxiu / 2);
 
   const luckVal = effectiveLuck(owner);
   const rawEffects: CharmEffect[] = [];
@@ -686,7 +692,7 @@ export function calcHand(
         addMult = Math.min(10 + lvBonus * 4, Math.floor((owner.coins || 0) / 10) * 2);
         break;
       case 12:
-        if (r.pName === '一对' || r.pName === '两对' || rawPName === '两对') addMult = nextShuangxiu + lvBonus;
+        if (r.pName === '两对' || rawPName === '两对') addMult = nextShuangxiu + lvBonus;
         break;
       case 13:
         if (allOdd || allEven) { addChips = 40 + lvBonus * 15; addMult = 6 + lvBonus * 2; }

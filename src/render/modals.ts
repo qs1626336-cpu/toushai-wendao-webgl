@@ -2450,7 +2450,7 @@ function buildCharmInspectModal(layer: Container, host: ModalHost): void {
     cid === 6 ? (b.pair ? '已蓄势，下次出手总倍率 ×1.5' : '留下一对存骰可蓄势')
       : cid === 7 ? `当前连击加成 +${b.chain * 2} 倍率`
         : cid === 11 ? `当前持币加成 +${Math.min(10, Math.floor(run.coins / 10) * 2)} 倍率`
-          : cid === 12 ? `本轮试炼已永久累积 +${run.shuangxiu} 倍率` : '';
+          : cid === 12 ? `本轮已累积 +${run.shuangxiu} 倍率（打出非两对牌型将减半）` : '';
   if (extra) {
     const et = makeText(extra, 15, PALETTE.jade, { bold: true });
     et.position.set(mx + 156, my + 196);
