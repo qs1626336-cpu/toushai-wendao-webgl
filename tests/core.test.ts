@@ -62,10 +62,9 @@ test('40-stage schedule: 6-stage BOSS, 40th final BOSS in 幽冥鬼殿, 60+ expo
   assert.equal(s40.finalBoss, true);
   assert.equal(s40.sceneName, '幽冥鬼殿');
   assert.ok(bossAffixesForStage(CLEAR_STAGE, 3, 1).some((a) => a.id === 'heavenly_phase2'));
-  if (!ENABLE_BOSS_AFFIXES) {
-    assert.equal(stageAt(5, 0).affixes.length, 0);
-    assert.equal(s40.affixes.length, 0);
-  }
+  assert.equal(ENABLE_BOSS_AFFIXES, true);
+  assert.equal(stageAt(5, 0).affixes[0]?.id, 'elem_suppress');
+  assert.ok(s40.affixes.some((a) => a.id === 'heavenly_phase2'));
 
   const s42 = stageAt(41, 0);
   assert.equal(s42.endless, true);

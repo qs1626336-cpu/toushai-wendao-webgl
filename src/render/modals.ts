@@ -23,7 +23,7 @@ import {
 import { getCharacter } from '../core/characters';
 import { getDifficulty } from '../core/difficulties';
 import { saveProfile } from '../core/save';
-import type { Die, ElementType } from '../core/types';
+import type { BossAffixDef, Die, ElementType } from '../core/types';
 import { STAGE_H, STAGE_W, ZONES } from './layout';
 import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
 import { getChunkyTexture } from './pixelArt';
@@ -32,6 +32,7 @@ import { soundEngine } from '../audio/sound';
 export type BattleModalType =
   | null
   | 'opening'
+  | 'boss_brief'
   | 'shop'
   | 'shop_info'
   | 'shop_pool'
@@ -48,6 +49,7 @@ export type BattleModalType =
   | 'refine_pick';
 
 export type DetailsTab = 'log' | 'table' | 'items' | 'rules';
+export type ShopRefTab = 'hands' | 'pool';
 
 export interface ShopInspectTarget {
   kind: 'charm' | 'scroll' | 'relic';
@@ -60,6 +62,7 @@ export interface ModalHost {
   textures: GameTextures;
   lastCast: CastOutcome | null;
   detailsTab: DetailsTab;
+  shopRefTab: ShopRefTab;
   tutorialStep: number;
   inspectCharmId: number | null;
   shopInspect: ShopInspectTarget | null;
@@ -70,6 +73,7 @@ export interface ModalHost {
   relicParam: number | ElementType | undefined;
   setModal: (m: BattleModalType) => void;
   setDetailsTab: (tab: DetailsTab) => void;
+  setShopRefTab: (tab: ShopRefTab) => void;
   setTutorialStep: (step: number) => void;
   onTutorialDone: () => void;
   setInspectCharmId: (id: number | null) => void;
@@ -325,7 +329,7 @@ export function renderBattleModal(layer: Container, modal: BattleModalType, host
   const mask = new Graphics();
   mask.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x05090d, alpha: 0.82 });
   mask.eventMode = 'static';
-  if (['guide', 'details', 'settings', 'charm_info', 'bag_info', 'wash_confirm', 'low_pool'].includes(modal)) {
+  if (['boss_brief', 'guide', 'details', 'settings', 'charm_info', 'bag_info', 'wash_confirm', 'low_pool'].includes(modal)) {
     mask.on('pointerup', () => { closeOverlay(host); });
   } else if (['shop_info', 'shop_pool', 'refine_pick'].includes(modal)) {
     mask.on('pointerup', () => {
@@ -338,7 +342,8 @@ export function renderBattleModal(layer: Container, modal: BattleModalType, host
   }
   layer.addChild(mask);
 
-  if (modal === 'shop') buildDualColumnShop(layer, host);
+  if (modal === 'boss_brief') buildBossBriefModal(layer, host);
+  else if (modal === 'shop') buildDualColumnShop(layer, host);
   else if (modal === 'shop_info') buildShopInfoModal(layer, host);
   else if (modal === 'shop_pool') buildShopPoolModal(layer, host);
   else if (modal === 'guide' || modal === 'details') buildDetailsTabbedModal(layer, host, modal === 'guide' ? 'table' : host.detailsTab);
@@ -520,14 +525,14 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   layer.addChild(coinSp, cVal);
 
   const extraN = run.extraDice.length;
-  const deckT = makeText(`骰池 ${runPool(run).length} 颗${extraN ? ` (+${extraN}灵)` : ''}`, 13.5, 0x9bc4bc);
+  const deckT = makeText(`骰池 ${runPool(run).length} 颗${extraN ? ` (+${extraN})` : ''}`, 13, 0x9bc4bc);
   deckT.position.set(lx + 96, ly + 96);
   const poolBtn = createButton({
-    w: 76,
-    h: 26,
-    label: '查看骰池',
-    accent: 0x448a72,
-    fontSize: 12,
+    w: 112,
+    h: 28,
+    label: '牌型 / 骰池',
+    accent: 0x3b8c74,
+    fontSize: 12.5,
     rivets: false,
     onClick: () => {
       soundEngine.tick(2, true);
@@ -535,7 +540,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       host.rebuild();
     },
   });
-  poolBtn.position.set(lx + lw - 100, ly + 91);
+  poolBtn.position.set(lx + lw - 134, ly + 90);
   layer.addChild(deckT, poolBtn);
 
   // 已装符箓 3 槽（点击看详情，右侧售出/折抵）
@@ -881,22 +886,66 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     sp.alpha = cur.sold ? 0.28 : 1;
     card.addChild(sp);
 
-    const nm = makeText(isScroll ? sc!.name : rel!.name, 18, col, { bold: true });
+    const scrollLv = isScroll ? (run.levels[sc!.id] || 0) : 0;
+    const nmText = isScroll
+      ? (scrollLv > 0 ? `${sc!.name} Lv.${scrollLv}` : sc!.name)
+      : rel!.name;
+    const nm = makeText(nmText, scrollLv > 0 ? 17 : 18, col, { bold: true });
     nm.anchor.set(0.5, 0);
     nm.position.set(wCardW * 0.5, 76);
-    const subTag = makeText(isScroll ? '悟道卷 · 永久升级' : `${GRADES[rel!.tier]}法器`, 12.5, PALETTE.textMuted);
+    const subTag = makeText(
+      isScroll
+        ? (scrollLv > 0 ? `已强化 Lv.${scrollLv} · 永久生效` : '悟道卷 · 永久升级')
+        : `${GRADES[rel!.tier]}法器`,
+      12.5,
+      isScroll && scrollLv > 0 ? 0x7ef0be : PALETTE.textMuted,
+    );
     subTag.anchor.set(0.5, 0);
     subTag.position.set(wCardW * 0.5, 100);
     card.addChild(nm, subTag);
 
     if (isScroll) {
-      const desc = makeText(sc!.summary, 14.5, 0xe7f3ec, { align: 'center', wordWrapWidth: wCardW - 22 });
-      desc.anchor.set(0.5, 0);
-      desc.position.set(wCardW * 0.5, 134);
+      const entries = Object.entries(sc!.boost);
+      const briefG = new Graphics();
+      briefG.rect(10, 124, wCardW - 20, 96).fill({ color: 0x0e1820 });
+      briefG.rect(10, 124, wCardW - 20, 96).stroke({ color: scrollLv > 0 ? 0x3b8c74 : 0x2b4752, width: 1.5 });
+      card.addChild(briefG);
+
+      if (entries.length === 1) {
+        const [k, [dc, dm]] = entries[0];
+        const live = getHandLiveStats(k, run);
+        const nextText = live.isElem
+          ? `+${live.score + dc}/+${live.mult + dm}`
+          : `${live.score + dc}×${live.mult + dm}`;
+        const l1 = makeText(`${k}  现 ${live.text}`, 14, scrollLv > 0 ? 0x7ef0be : PALETTE.goldBright, { bold: true });
+        l1.anchor.set(0.5, 0);
+        l1.position.set(wCardW * 0.5, 134);
+        const l2 = makeText(`升级 +${dc}点 +${dm}倍`, 13.5, 0xe7f3ec);
+        l2.anchor.set(0.5, 0);
+        l2.position.set(wCardW * 0.5, 162);
+        const l3 = makeText(`升后 → ${nextText}`, 13, 0xffe29c, { bold: true });
+        l3.anchor.set(0.5, 0);
+        l3.position.set(wCardW * 0.5, 190);
+        card.addChild(l1, l2, l3);
+      } else {
+        const rowStep = entries.length === 2 ? 42 : 29;
+        const startY = entries.length === 2 ? 136 : 131;
+        entries.forEach(([k, [dc, dm]], ei) => {
+          const live = getHandLiveStats(k, run);
+          const shortK = k === '属性三带二' ? '属三带二' : k;
+          const line = makeText(`${shortK} ${live.text}`, 12.5, scrollLv > 0 ? 0x7ef0be : 0xe7f3ec, { bold: true });
+          line.position.set(16, startY + ei * rowStep);
+          const add = makeText(`+${dc}/+${dm}`, 12, PALETTE.goldBright, { bold: true });
+          add.anchor.set(1, 0);
+          add.position.set(wCardW - 16, startY + ei * rowStep);
+          card.addChild(line, add);
+        });
+      }
+
       const tap = makeText('点击看牌型示例', 12, 0xa8cac6);
       tap.anchor.set(0.5, 0);
       tap.position.set(wCardW * 0.5, wH - 82);
-      card.addChild(desc, tap);
+      card.addChild(tap);
     } else {
       const spSpec = rel!.refineSpec;
       const sampleN = Array.isArray(spSpec.n) ? spSpec.n[0] : spSpec.n;
@@ -1103,8 +1152,9 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
     const cur = target.offerIndex !== undefined ? shop.curios[target.offerIndex] : null;
     if (!cur || cur.kind !== 'scroll') { backShop(); return; }
     const sc = SCROLLS[cur.id];
+    const lv = run.levels[sc.id] || 0;
 
-    const h = makeText(sc.name, 26, 0x79efb6, { bold: true });
+    const h = makeText(lv > 0 ? `${sc.name}  Lv.${lv}` : sc.name, 26, 0x79efb6, { bold: true });
     h.position.set(mx + 26, my + 16);
     layer.addChild(h);
 
@@ -1114,19 +1164,29 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
     sp.position.set(mx + 96, my + 152);
     layer.addChild(sp);
 
-    const g1 = makeText(`悟道卷 · 消耗品 · ${sc.cost} 点（当前已研习 ×${run.levels[sc.id] || 0}）`, 17, 0x79efb6, { bold: true });
+    const g1 = makeText(`悟道卷 · 消耗品 · ${sc.cost} 点（当前强化等级 Lv.${lv}）`, 17, 0x79efb6, { bold: true });
     g1.position.set(mx + 168, my + 96);
     const d1 = makeText(`购入后立即永久升级对应牌型：\n${sc.summary}`, 20, PALETTE.textCream, { wordWrapWidth: mw - 200 });
     d1.position.set(mx + 168, my + 132);
     layer.addChild(g1, d1);
 
-    const demos = Object.keys(sc.boost).map((k) => makeHandDemoRow(host.textures, k)).filter((x): x is Container => Boolean(x));
+    const boostEntries = Object.entries(sc.boost);
     const dg = new Graphics();
-    drawStonePanel(dg, mx + 36, my + 224, mw - 72, Math.max(84, demos.length * 48 + 20), { fill: 0x101a22, border: 0x35545e, rivets: false });
+    drawStonePanel(dg, mx + 36, my + 220, mw - 72, Math.max(84, boostEntries.length * 48 + 20), { fill: 0x101a22, border: 0x35545e, rivets: false });
     layer.addChild(dg);
-    demos.forEach((row, i) => {
-      row.position.set(mx + 60, my + 236 + i * 48);
-      layer.addChild(row);
+    boostEntries.forEach(([k, [dc, dm]], i) => {
+      const row = makeHandDemoRow(host.textures, k);
+      const ry = my + 232 + i * 48;
+      if (row) {
+        row.position.set(mx + 56, ry);
+        layer.addChild(row);
+      }
+      const live = getHandLiveStats(k, run);
+      const nextStr = live.isElem ? `+${live.score + dc}/+${live.mult + dm}` : `${live.score + dc}×${live.mult + dm}`;
+      const statT = makeText(`现 ${live.text}  →  ${nextStr}`, 17, lv > 0 ? PALETTE.jade : PALETTE.goldBright, { bold: true });
+      statT.anchor.set(1, 0);
+      statT.position.set(mx + mw - 56, ry + 8);
+      layer.addChild(statT);
     });
 
     const bBack = createButton({ w: 144, h: 46, label: '返回黑市', fontSize: 16, onClick: backShop });
@@ -1264,12 +1324,466 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
   }
 }
 
-/** 1:1 复刻 v14.2 `openShopPool()`：黑市专属完整 30+ 颗试炼骰池分布与灵骰明细 */
+function getHandUpgradeLevel(handKey: string, run: ModalHost['engine']['run']): number {
+  let lv = 0;
+  for (const sc of SCROLLS) {
+    if (sc.boost[handKey]) lv += run.levels[sc.id] || 0;
+  }
+  return lv;
+}
+
+function getHandLiveStats(handKey: string, run: ModalHost['engine']['run']): {
+  isElem: boolean;
+  score: number;
+  mult: number;
+  level: number;
+  text: string;
+} {
+  const pDef = Object.values(POINT).find((v) => v[0] === handKey);
+  const eDef = Object.values(ELEM).find((v) => v[0] === handKey);
+  const [bc, bm] = boosted(handKey, run);
+  const level = getHandUpgradeLevel(handKey, run);
+  if (eDef) {
+    const score = eDef[1] + bc;
+    const mult = eDef[2] + bm;
+    return { isElem: true, score, mult, level, text: `+${score}/+${mult}` };
+  }
+  const score = (pDef?.[1] ?? 0) + bc;
+  const mult = (pDef?.[2] ?? 0) + bm;
+  return { isElem: false, score, mult, level, text: `${score}×${mult}` };
+}
+
+/** 共享牌型分值与实时倍率表（供黑市「牌型 / 骰池」左标签与对局「牌型规则」共用，带 Lv.X 强化等级标签） */
+function renderHandTableContent(
+  layer: Container,
+  host: ModalHost,
+  bodyX: number,
+  bodyY: number,
+  bodyW: number,
+  rowStep = 56,
+): void {
+  const run = host.engine.run;
+  const colW = (bodyW - 34) * 0.5;
+  const drawCol = (
+    title: string,
+    order: string[],
+    source: Record<string, readonly [string, number, number]>,
+    isElem: boolean,
+    colX: number,
+  ) => {
+    const th = makeText(title, 18.5, PALETTE.goldBright, { bold: true });
+    th.position.set(colX, bodyY);
+    const sep = new Graphics();
+    sep.rect(colX, bodyY + 26, colW, 2.5).fill({ color: PALETTE.ironEdge });
+    layer.addChild(th, sep);
+
+    const byName = new Map(Object.values(source).map((v) => [v[0], v]));
+    order.forEach((key, idx) => {
+      const def = byName.get(key);
+      const ex = EXAMPLES[key];
+      if (!def || !ex) return;
+      const [bc, bm] = boosted(key, run);
+      const lv = getHandUpgradeLevel(key, run);
+      const y = bodyY + 36 + idx * rowStep;
+      const lineG = new Graphics();
+      lineG.moveTo(colX, y + rowStep - 4).lineTo(colX + colW, y + rowStep - 4).stroke({ color: 0x2f3f48, width: 1.5 });
+      layer.addChild(lineG);
+
+      const nm = makeText(key, 17.5, lv > 0 ? 0xaaf7d4 : PALETTE.textCream, { bold: true });
+      nm.position.set(colX + 4, y + 13);
+      layer.addChild(nm);
+
+      if (lv > 0) {
+        const lvTxt = makeText(`Lv.${lv}`, 12, 0x0b221a, { bold: true });
+        const bw = lvTxt.width + 10;
+        const bx = colX + 8 + nm.width;
+        const bg = new Graphics();
+        bg.rect(bx, y + 15, bw, 20).fill({ color: PALETTE.jade });
+        lvTxt.position.set(bx + 5, y + 17);
+        layer.addChild(bg, lvTxt);
+      }
+
+      // 5 颗像素骰面示例：左列素色去色 (`plain`)，右列彩色 (`color`)，未参与暗灰 (`muted`)
+      ex.dice.forEach(([el, n], di) => {
+        const tone = di >= ex.activeCount ? 'muted' : isElem ? 'color' : 'plain';
+        const md = makeMiniDie(host.textures, el, n, { tone, size: 36 });
+        md.position.set(colX + 164 + di * 44, y + 7);
+        layer.addChild(md);
+      });
+
+      const valStr = isElem
+        ? `+${def[1] + bc}/+${def[2] + bm}`
+        : `${def[1] + bc}×${def[2] + bm}`;
+      const val = makeText(valStr, 18.5, bc || bm ? PALETTE.jade : PALETTE.goldBright, { bold: true });
+      val.anchor.set(1, 0);
+      val.position.set(colX + colW - 6, y + 13);
+      layer.addChild(val);
+    });
+  };
+
+  drawCol('点数牌型（当前基础点×倍率）', POINT_ORDER, POINT, false, bodyX);
+  drawCol('五行牌型（当前 +点 / +倍）', ELEM_ORDER, ELEM, true, bodyX + colW + 34);
+
+  const legendY = bodyY + 36 + 5 * rowStep + 14;
+  const legendH = Math.max(146, 3 * rowStep - 20);
+  const legendBox = new Graphics();
+  drawStonePanel(legendBox, bodyX + colW + 34, legendY, colW, legendH, { fill: 0x111a21, border: 0x3b4f5a, rivets: false });
+  layer.addChild(legendBox);
+  const legend = makeText(
+    '左列素色仅看点数，右列彩色看五行，暗灰不参与；绿色 Lv.X 为悟道卷已叠加的实时倍率。\n' +
+    '•计分骰将自身点数(1~6)加进左框；灵印【术】+2倍、【玄】+25点+3倍、【仙】×1.5。\n' +
+    `•点数成型且五行有效触发复合：+2倍${run.charms.includes(9) ? '（天地共鸣 ×1.5 已生效）' : ''}。\n` +
+    `•纯散点 5 颗皆计点；散点遇有效五行只计五行。${run.charms.includes(8) ? '缩地成寸已生效。' : ''}`,
+    14.5,
+    0xcbdbd5,
+    { wordWrapWidth: colW - 28 },
+  );
+  legend.position.set(bodyX + 14 + colW + 34, legendY + 12);
+  layer.addChild(legend);
+}
+
+/** 构造每条 BOSS 负面词条的真实像素图文示意（直观传达机制，无需硬啃纯文字） */
+function buildBossAffixVisual(
+  textures: GameTextures,
+  affix: BossAffixDef,
+  boxW: number,
+  boxH: number,
+): Container {
+  const c = new Container();
+  const bg = new Graphics();
+  drawStonePanel(bg, 0, 0, boxW, boxH, { fill: 0x0d151c, border: 0x5c363a, rivets: false });
+  c.addChild(bg);
+
+  const cy = boxH * 0.5;
+  switch (affix.id) {
+    case 'elem_suppress': {
+      const el = affix.suppressedEl ?? '火';
+      const d1 = makeMiniDie(textures, el, 5, { size: 40 });
+      const d2 = makeMiniDie(textures, el, 6, { size: 40 });
+      d1.position.set(16, cy - 30);
+      d2.position.set(62, cy - 30);
+      const slash = new Graphics();
+      slash.rect(12, cy - 34, 94, 48).stroke({ color: 0xe65345, width: 2.5 });
+      slash.moveTo(14, cy + 12).lineTo(104, cy - 32).stroke({ color: 0xff6b5c, width: 3 });
+      const ar = makeText('➔', 20, PALETTE.amber, { bold: true });
+      ar.position.set(114, cy - 22);
+      const pen = makeText('点 75%\n倍 ×0.5', 15, 0xff8a7a, { bold: true, align: 'center' });
+      pen.position.set(144, cy - 28);
+      const cap = makeText(`一手含 ≥2 颗「${el}」触发压制`, 12.5, 0xf2b59b, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 24);
+      c.addChild(d1, d2, slash, ar, pen, cap);
+      break;
+    }
+    case 'dark_mist': {
+      for (let i = 0; i < 2; i++) {
+        const mx = 18 + i * 50;
+        const mg = new Graphics();
+        drawStonePanel(mg, mx, cy - 30, 42, 42, { fill: 0x1a102b, border: 0x9b5de5, rivets: false });
+        mg.circle(mx + 21, cy - 10, 12).fill({ color: 0x5c2a9d, alpha: 0.65 });
+        const q = makeText('?', 22, 0xe4c7ff, { bold: true });
+        q.anchor.set(0.5);
+        q.position.set(mx + 21, cy - 10);
+        c.addChild(mg, q);
+      }
+      const ar = makeText('重摇➔', 14, 0x9cf0d4, { bold: true });
+      ar.position.set(122, cy - 18);
+      const rev = makeMiniDie(textures, '水', 6, { size: 42 });
+      rev.position.set(174, cy - 30);
+      const cap = makeText('隐藏点数与五行 · 重摇可洗去', 12.5, 0xd8b8ff, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 24);
+      c.addChild(ar, rev, cap);
+      break;
+    }
+    case 'heavy_strike': {
+      const hg = new Graphics();
+      drawHalfHpBars(hg, 20, cy - 26, boxW - 40, 20, 7, 10, 0x42ca9b);
+      // 高亮末尾被斩掉的 1.5 格（3 半格）
+      const slotW = (boxW - 40 - 16) / 5;
+      hg.rect(20 + 3 * (slotW + 4) + slotW * 0.5, cy - 29, slotW * 1.5 + 6, 26).stroke({ color: 0xff5a4f, width: 2.5 });
+      const tag = makeText('反击重伤  -1.5 格血！', 16, 0xff8a7a, { bold: true });
+      tag.anchor.set(0.5, 0);
+      tag.position.set(boxW * 0.5, cy + 4);
+      const cap = makeText('速杀或堆道心抗性可减回 1.0 格', 12, 0xc9d6d8);
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 22);
+      c.addChild(hg, tag, cap);
+      break;
+    }
+    case 'lock_hold': {
+      const d1 = makeMiniDie(textures, '金', 4, { size: 40 });
+      const d2 = makeMiniDie(textures, '木', 5, { size: 40 });
+      const d3 = makeMiniDie(textures, '水', 6, { size: 40, tone: 'muted' });
+      d1.position.set(22, cy - 30);
+      d2.position.set(76, cy - 30);
+      d3.position.set(130, cy - 30);
+      const ice = new Graphics();
+      ice.rect(126, cy - 34, 48, 48).fill({ color: 0x3ba6d9, alpha: 0.28 });
+      ice.rect(126, cy - 34, 48, 48).stroke({ color: 0x7ee0ff, width: 2.5 });
+      const lk = new Sprite(textures.bagua.lock);
+      lk.anchor.set(0.5);
+      lk.scale.set(1.1);
+      lk.position.set(150, cy - 10);
+      const cap = makeText('每回合可能冰封最右 1 颗存骰', 12.5, 0x9ce6fb, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 24);
+      c.addChild(d1, d2, d3, ice, lk, cap);
+      break;
+    }
+    case 'no_repeat': {
+      const d1 = makeMiniDie(textures, '金', 4, { tone: 'plain', size: 34 });
+      const d2 = makeMiniDie(textures, '木', 4, { tone: 'plain', size: 34 });
+      d1.position.set(14, cy - 26);
+      d2.position.set(52, cy - 26);
+      const ar = makeText('连打➔', 13, PALETTE.amber, { bold: true });
+      ar.position.set(92, cy - 16);
+      const d3 = makeMiniDie(textures, '水', 6, { tone: 'plain', size: 34 });
+      const d4 = makeMiniDie(textures, '火', 6, { tone: 'plain', size: 34 });
+      d3.position.set(138, cy - 26);
+      d4.position.set(176, cy - 26);
+      const stamp = makeText('×0.5', 22, 0xff6b5c, { bold: true, stroke: 0x260808 });
+      stamp.anchor.set(0.5);
+      stamp.position.set(174, cy - 8);
+      const cap = makeText('连续两手同点数牌型 → 伤害减半', 12.5, 0xffb39c, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 24);
+      c.addChild(d1, d2, ar, d3, d4, stamp, cap);
+      break;
+    }
+    case 'coin_thief': {
+      const c1 = new Sprite(textures.bagua.coin);
+      c1.scale.set(1.45);
+      c1.position.set(22, cy - 26);
+      const t1 = makeText('-2', 20, 0xff7c6e, { bold: true });
+      t1.position.set(56, cy - 24);
+      const ar = makeText('击杀➔', 14, PALETTE.goldBright, { bold: true });
+      ar.position.set(92, cy - 20);
+      const c2 = new Sprite(textures.bagua.coin);
+      c2.scale.set(1.45);
+      c2.position.set(144, cy - 26);
+      const t2 = makeText('×2', 20, PALETTE.jade, { bold: true });
+      t2.position.set(178, cy - 24);
+      const cap = makeText('反击劫走 2 点 · 击杀双倍吐回！', 12.5, 0xffe29c, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 24);
+      c.addChild(c1, t1, ar, c2, t2, cap);
+      break;
+    }
+    case 'seal_charm': {
+      [0, 4, 9].forEach((cid, i) => {
+        const sp = new Sprite(textures.charms[cid]);
+        sp.anchor.set(0.5);
+        sp.scale.set(1.0);
+        sp.position.set(44 + i * 68, cy - 10);
+        if (i === 2) sp.alpha = 0.35;
+        c.addChild(sp);
+      });
+      const xG = new Graphics();
+      xG.rect(158, cy - 36, 44, 52).stroke({ color: 0xe65345, width: 2.5 });
+      xG.moveTo(162, cy - 32).lineTo(198, cy + 12).stroke({ color: 0xff6b5c, width: 3 });
+      xG.moveTo(198, cy - 32).lineTo(162, cy + 12).stroke({ color: 0xff6b5c, width: 3 });
+      const cap = makeText('最右侧符箓本回合暂时失效', 12.5, 0xffa69c, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 24);
+      c.addChild(xG, cap);
+      break;
+    }
+    case 'heavenly_phase2': {
+      const hg = new Graphics();
+      hg.rect(20, cy - 26, boxW - 40, 16).fill({ color: 0x202c34 });
+      hg.rect(20, cy - 26, (boxW - 40) * 0.5, 16).fill({ color: 0xdc4941 });
+      hg.rect(20 + (boxW - 40) * 0.5, cy - 26, (boxW - 40) * 0.25, 16).fill({ color: 0x8f6bff });
+      hg.rect(20, cy - 26, boxW - 40, 16).stroke({ color: 0xffe49e, width: 2 });
+      const tag = makeText('半血触发 · +25% 护盾 & 黑气', 13.5, 0xd8b8ff, { bold: true });
+      tag.anchor.set(0.5, 0);
+      tag.position.set(boxW * 0.5, cy);
+      const cap = makeText('留足高爆大招争取斩杀线！', 12, 0xc9d6d8);
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 22);
+      c.addChild(hg, tag, cap);
+      break;
+    }
+  }
+  return c;
+}
+
+function bossAffixMeta(affix: BossAffixDef): { badge: string; tip: string } {
+  const ch = affix.baseChance ? `${affix.baseChance[0]}/${affix.baseChance[1]}` : '';
+  switch (affix.id) {
+    case 'elem_suppress':
+      return {
+        badge: `常驻压制 · 克制【${affix.suppressedEl ?? '火'}】行`,
+        tip: `尽量凑其他四行牌型，或控制每手最多只放 1 颗「${affix.suppressedEl ?? '火'}」骰即可完全避开压制。`,
+      };
+    case 'dark_mist':
+      return {
+        badge: `每回合触发 · 单颗概率 ${ch}`,
+        tip: '点击「重摇」可立刻洗去未选新骰上的黑气；实在没重摇也可直接打出，出手瞬间自动揭晓点数。',
+      };
+    case 'heavy_strike':
+      return {
+        badge: `反击触发 · 概率 ${ch}`,
+        tip: '优先在前几手倾泻高倍大招快速斩杀；携带「清心铃」等道心抗性可把重伤减回 1.0 格。',
+      };
+    case 'lock_hold':
+      return {
+        badge: `每回合触发 · 概率 ${ch}`,
+        tip: '未选新骰会按序排入存骰，尽量把关键高点骰留在左侧前 2 槽，避免核心骰落在最右侧。',
+      };
+    case 'no_repeat':
+      return {
+        badge: '常驻生效 · 不可连同点数牌型',
+        tip: '交替打出不同点数牌型（例如「顺子」与「两对/三同点」轮换），纯「散点」不受连打限制。',
+      };
+    case 'coin_thief':
+      return {
+        badge: `反击触发 · 概率 ${ch}`,
+        tip: '不用心疼被偷走的购买点！只要本局成功击杀妖王，所有被劫走的购买点会双倍吐还！',
+      };
+    case 'seal_charm':
+      return {
+        badge: `每回合触发 · 概率 ${ch}`,
+        tip: '最右侧的符箓最易被封，遇到封符回合可优先凑不依赖该符的稳健牌型过渡。',
+      };
+    case 'heavenly_phase2':
+      return {
+        badge: '血量首次 ≤50% 触发',
+        tip: '终极鬼王半血会套 25% 护盾并缠绕黑气，建议先压血接近半血，再蓄一手高倍大招直接灌伤！',
+      };
+  }
+}
+
+/** 妖王进场 / 血条左侧「！」按钮重看：图文详解本局 BOSS 特殊技能与负面 Debuff */
+function buildBossBriefModal(layer: Container, host: ModalHost): void {
+  const st = host.engine.currentStage();
+  const b = host.engine.battle;
+  const diff = getDifficulty(host.engine.run.realm);
+  const affixes = st.affixes;
+  const count = Math.max(1, affixes.length);
+
+  const mw = 1040;
+  const cardH = count === 1 ? 168 : count === 2 ? 140 : 128;
+  const cardGap = 12;
+  const mh = Math.min(744, 294 + count * cardH + (count - 1) * cardGap);
+  const mx = (STAGE_W - mw) * 0.5;
+  const my = (STAGE_H - mh) * 0.5;
+
+  const box = new Graphics();
+  drawStonePanel(box, mx, my, mw, mh, { fill: 0x151820, border: PALETTE.crimson });
+  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x261217 });
+  box.moveTo(mx, my + 60).lineTo(mx + mw, my + 60).stroke({ color: 0x8f3932, width: 2 });
+  box.eventMode = 'static';
+  layer.addChild(box);
+
+  const head = makeText(
+    `⚠  第 ${st.stageNum} 关 · ${st.finalBoss ? '终极鬼王降临' : '镇境妖王现身'}`,
+    24,
+    0xffc785,
+    { bold: true },
+  );
+  head.position.set(mx + 24, my + 15);
+  const closeBtn = createButton({
+    w: 84,
+    h: 36,
+    label: '关闭',
+    fontSize: 15,
+    onClick: () => { closeOverlay(host); },
+  });
+  closeBtn.position.set(mx + mw - 104, my + 11);
+  layer.addChild(head, closeBtn);
+
+  // 顶部妖王立绘档案条
+  const profY = my + 74;
+  const profH = 112;
+  const profG = new Graphics();
+  drawStonePanel(profG, mx + 26, profY, mw - 52, profH, { fill: 0x1a151d, border: 0x6b3a3a, rivets: false });
+  drawStonePanel(profG, mx + 38, profY + 8, 112, 96, { fill: 0x100c12, border: 0x8f4c44, rivets: false });
+  layer.addChild(profG);
+
+  const foeTex = host.textures.foes[st.foeId];
+  if (foeTex) {
+    const foeSp = new Sprite(foeTex);
+    foeSp.anchor.set(0.5);
+    const fit = Math.min(92 / Math.max(1, foeTex.width), 82 / Math.max(1, foeTex.height));
+    foeSp.scale.set(fit);
+    foeSp.position.set(mx + 94, profY + 56);
+    layer.addChild(foeSp);
+  }
+
+  const nm = makeText(`${st.name} · ${st.finalBoss ? '终极鬼王' : '阶段 BOSS'}`, 24, 0xffb370, { bold: true });
+  nm.position.set(mx + 168, profY + 12);
+  const meta1 = makeText(
+    `${st.sceneName}（${diff.name}）   ·   血量 ${b.enemyHP} / ${b.enemyMaxHP}   ·   专属反击【${st.move}】`,
+    15.5,
+    PALETTE.goldBright,
+    { bold: true },
+  );
+  meta1.position.set(mx + 168, profY + 48);
+  const meta2 = makeText('本局妖王自带以下特殊能力 / 负面效果，请先看清再布局出骰：', 15, 0xcad6d8);
+  meta2.position.set(mx + 168, profY + 78);
+  layer.addChild(nm, meta1, meta2);
+
+  // 每条词条的图文卡片
+  const listY = profY + profH + 16;
+  affixes.forEach((af, idx) => {
+    const cy = listY + idx * (cardH + cardGap);
+    const cg = new Graphics();
+    drawStonePanel(cg, mx + 26, cy, mw - 52, cardH, { fill: 0x141c24, border: 0x6b4744, rivets: false });
+    layer.addChild(cg);
+
+    const visW = 236;
+    const visH = cardH - 20;
+    const vis = buildBossAffixVisual(host.textures, af, visW, visH);
+    vis.position.set(mx + 38, cy + 10);
+    layer.addChild(vis);
+
+    const info = bossAffixMeta(af);
+    const tx = mx + 38 + visW + 20;
+    const tw = mw - 78 - visW - 24;
+
+    const aTitle = makeText(`【${af.name}】`, 20, 0xffcf7a, { bold: true });
+    aTitle.position.set(tx, cy + 14);
+    const bTxt = makeText(info.badge, 13, 0xffd7c2, { bold: true });
+    const bW = bTxt.width + 18;
+    const bG = new Graphics();
+    bG.rect(tx + aTitle.width + 10, cy + 14, bW, 24).fill({ color: 0x3b181b });
+    bG.rect(tx + aTitle.width + 10, cy + 14, bW, 24).stroke({ color: 0xb54b43, width: 1.5 });
+    bTxt.position.set(tx + aTitle.width + 19, cy + 18);
+    layer.addChild(aTitle, bG, bTxt);
+
+    const eff = makeText(`效果：${af.desc}`, count >= 3 ? 14.5 : 15.5, PALETTE.textCream, { wordWrapWidth: tw });
+    eff.position.set(tx, cy + 44);
+    const tip = makeText(`应对：${info.tip}`, count >= 3 ? 14 : 14.5, 0x7ef0be, { wordWrapWidth: tw });
+    tip.position.set(tx, eff.y + eff.height + (count >= 3 ? 6 : 10));
+    layer.addChild(eff, tip);
+  });
+
+  // 底部提示 + 确认按钮
+  const hint = makeText('提示：收起后可随时点击 BOSS 血条左侧发光的「！」按钮再次打开查看', 14.5, 0xa8c2c6);
+  hint.position.set(mx + 28, my + mh - 50);
+  const okBtn = createButton({
+    w: 184,
+    h: 46,
+    label: b.used === 0 && b.phase === 'seed' ? '迎战妖王 ▸' : '知道了',
+    gold: true,
+    fontSize: 18,
+    onClick: () => {
+      soundEngine.tick(3, true);
+      closeOverlay(host);
+    },
+  });
+  okBtn.position.set(mx + mw - 210, my + mh - 62);
+  layer.addChild(hint, okBtn);
+}
+
+/** 黑市合并二级菜单：左侧「牌型规则与当前倍率」 / 右侧「当前试炼骰池」双标签切换 */
 function buildShopPoolModal(layer: Container, host: ModalHost): void {
   const run = host.engine.run;
   const pool = runPool(run);
-  const mw = 1120;
-  const mh = 680;
+  const activeTab = host.shopRefTab;
+  const mw = 1260;
+  const mh = 720;
   const mx = (STAGE_W - mw) * 0.5;
   const my = (STAGE_H - mh) * 0.5;
 
@@ -1280,77 +1794,131 @@ function buildShopPoolModal(layer: Container, host: ModalHost): void {
   box.eventMode = 'static';
   layer.addChild(box);
 
-  const head = makeText(`当前试炼骰池 · 共 ${pool.length} 颗（基础 30 颗 ＋ 新加 ${run.extraDice.length} 颗灵骰）`, 22, PALETTE.goldBright, { bold: true });
+  const head = makeText(
+    activeTab === 'hands'
+      ? '黑市参考 · 牌型规则与当前实时倍率'
+      : `黑市参考 · 当前试炼骰池（共 ${pool.length} 颗 · 基础 30 ＋ ${run.extraDice.length} 颗灵骰）`,
+    22,
+    PALETTE.goldBright,
+    { bold: true },
+  );
   head.position.set(mx + 24, my + 16);
-  layer.addChild(head);
+  const topClose = createButton({
+    w: 112,
+    h: 36,
+    label: '返回黑市',
+    fontSize: 15,
+    onClick: () => { host.setModal('shop'); host.rebuild(); },
+  });
+  topClose.position.set(mx + mw - 134, my + 11);
+  layer.addChild(head, topClose);
 
-  // 上区：已新加灵骰
-  const s1 = makeText(`✦ 已炼入灵骰（${run.extraDice.length} 颗）`, 18, 0xf2c979, { bold: true });
-  s1.position.set(mx + 26, my + 74);
-  layer.addChild(s1);
+  // 左右两大标签按钮（牌型倍率 vs 试炼骰池）
+  const tabGap = 16;
+  const tabW = (mw - 52 - tabGap) * 0.5;
+  const tabHands = createButton({
+    w: tabW,
+    h: 42,
+    label: '牌型规则 · 当前实时倍率',
+    gold: activeTab === 'hands',
+    fontSize: 17,
+    onClick: () => {
+      soundEngine.tick(1);
+      host.setShopRefTab('hands');
+      host.rebuild();
+    },
+  });
+  tabHands.position.set(mx + 26, my + 72);
 
-  if (run.extraDice.length === 0) {
-    const empty = makeText('暂未炼化新灵骰 · 可在黑市炼化法器，向骰池永久加入带【术 / 玄 / 仙】灵印的专属灵骰。', 15, 0x9ab6b4);
-    empty.position.set(mx + 26, my + 108);
-    layer.addChild(empty);
+  const tabPool = createButton({
+    w: tabW,
+    h: 42,
+    label: `当前试炼骰池（${pool.length} 颗${run.extraDice.length ? ` · +${run.extraDice.length}灵` : ''}）`,
+    gold: activeTab === 'pool',
+    fontSize: 17,
+    onClick: () => {
+      soundEngine.tick(1);
+      host.setShopRefTab('pool');
+      host.rebuild();
+    },
+  });
+  tabPool.position.set(mx + 26 + tabW + tabGap, my + 72);
+  layer.addChild(tabHands, tabPool);
+
+  const bodyY = my + 128;
+  const bodyW = mw - 52;
+
+  if (activeTab === 'hands') {
+    renderHandTableContent(layer, host, mx + 26, bodyY, bodyW, 56);
   } else {
-    run.extraDice.slice(0, 6).forEach((d, i) => {
-      const cx = mx + 26 + i * 176;
-      const cy = my + 104;
-      const cg = new Graphics();
-      drawStonePanel(cg, cx, cy, 166, 56, { fill: 0x10242d, border: d.mark === '仙' ? 0xf0b84c : d.mark === '玄' ? 0x53c496 : 0x6b5696, rivets: false });
-      layer.addChild(cg);
-      const md = makeMiniDie(host.textures, d.el, d.n, { size: 36, mark: d.mark });
-      md.position.set(cx + 10, cy + 9);
-      const t1 = makeText(`${d.el}${d.n}【${d.mark}】`, 15, PALETTE.goldBright, { bold: true });
-      t1.position.set(cx + 56, cy + 8);
-      const desc = d.mark === '仙' ? '独立 ×1.5' : d.mark === '玄' ? '+25点 +3倍' : '+2倍';
-      const t2 = makeText(desc, 12.5, 0xcde4dc);
-      t2.position.set(cx + 56, cy + 30);
-      layer.addChild(md, t1, t2);
+    // 上区：已新加灵骰
+    const s1 = makeText(`✦ 已炼入灵骰（${run.extraDice.length} 颗）`, 18, 0xf2c979, { bold: true });
+    s1.position.set(mx + 26, bodyY);
+    layer.addChild(s1);
+
+    if (run.extraDice.length === 0) {
+      const empty = makeText('暂未炼化新灵骰 · 可在黑市炼化法器，向骰池永久加入带【术 / 玄 / 仙】灵印的专属灵骰。', 15, 0x9ab6b4);
+      empty.position.set(mx + 26, bodyY + 34);
+      layer.addChild(empty);
+    } else {
+      run.extraDice.slice(0, 6).forEach((d, i) => {
+        const cx = mx + 26 + i * 200;
+        const cy = bodyY + 30;
+        const cg = new Graphics();
+        drawStonePanel(cg, cx, cy, 190, 56, { fill: 0x10242d, border: d.mark === '仙' ? 0xf0b84c : d.mark === '玄' ? 0x53c496 : 0x6b5696, rivets: false });
+        layer.addChild(cg);
+        const md = makeMiniDie(host.textures, d.el, d.n, { size: 36, mark: d.mark });
+        md.position.set(cx + 10, cy + 9);
+        const t1 = makeText(`${d.el}${d.n}【${d.mark}】`, 15, PALETTE.goldBright, { bold: true });
+        t1.position.set(cx + 56, cy + 8);
+        const desc = d.mark === '仙' ? '独立 ×1.5' : d.mark === '玄' ? '+25点 +3倍' : '+2倍';
+        const t2 = makeText(desc, 12.5, 0xcde4dc);
+        t2.position.set(cx + 56, cy + 30);
+        layer.addChild(md, t1, t2);
+      });
+    }
+
+    // 下区：按五行分 5 行展示全部骰池
+    const s2 = makeText('✦ 完整试炼骰池分布', 18, 0xf2c979, { bold: true });
+    s2.position.set(mx + 26, bodyY + 102);
+    layer.addChild(s2);
+
+    ELEMENTS.forEach((el, rIdx) => {
+      const ry = bodyY + 134 + rIdx * 74;
+      const list = pool.filter((d) => d.el === el).sort((a, b) => a.n - b.n || (a.mark ? 1 : 0) - (b.mark ? 1 : 0));
+      const extraCnt = list.filter((d) => d.mark).length;
+      const rg = new Graphics();
+      drawStonePanel(rg, mx + 26, ry, bodyW, 64, { fill: 0x0f1a22, border: 0x354d58, rivets: false });
+      rg.rect(mx + 34, ry + 8, 98, 48).fill({ color: 0x142630 });
+      rg.rect(mx + 34, ry + 8, 98, 48).stroke({ color: ELEM_COLORS[el].deep, width: 2 });
+      layer.addChild(rg);
+
+      const et = makeText(el, 20, ELEM_COLORS[el].gem, { bold: true });
+      et.anchor.set(0.5, 0);
+      et.position.set(mx + 83, ry + 11);
+      const ec = makeText(`${list.length} 颗${extraCnt ? ` (+${extraCnt})` : ''}`, 12.5, 0x9bc4bc);
+      ec.anchor.set(0.5, 0);
+      ec.position.set(mx + 83, ry + 36);
+      layer.addChild(et, ec);
+
+      const stepX = Math.min(46, Math.floor(1020 / Math.max(1, list.length)));
+      list.forEach((d, di) => {
+        const md = makeMiniDie(host.textures, d.el, d.n, { size: stepX < 40 ? 32 : 36, mark: d.mark });
+        md.position.set(mx + 148 + di * stepX, ry + 13);
+        layer.addChild(md);
+      });
     });
   }
 
-  // 下区：按五行分 5 行展示全部骰池
-  const s2 = makeText('✦ 完整试炼骰池分布', 18, 0xf2c979, { bold: true });
-  s2.position.set(mx + 26, my + 178);
-  layer.addChild(s2);
-
-  ELEMENTS.forEach((el, rIdx) => {
-    const ry = my + 210 + rIdx * 74;
-    const list = pool.filter((d) => d.el === el).sort((a, b) => a.n - b.n || (a.mark ? 1 : 0) - (b.mark ? 1 : 0));
-    const extraCnt = list.filter((d) => d.mark).length;
-    const rg = new Graphics();
-    drawStonePanel(rg, mx + 26, ry, mw - 52, 64, { fill: 0x0f1a22, border: 0x354d58, rivets: false });
-    rg.rect(mx + 34, ry + 8, 96, 48).fill({ color: 0x142630 });
-    rg.rect(mx + 34, ry + 8, 96, 48).stroke({ color: ELEM_COLORS[el].deep, width: 2 });
-    layer.addChild(rg);
-
-    const et = makeText(el, 20, ELEM_COLORS[el].gem, { bold: true });
-    et.anchor.set(0.5, 0);
-    et.position.set(mx + 82, ry + 11);
-    const ec = makeText(`${list.length} 颗${extraCnt ? ` (+${extraCnt})` : ''}`, 12.5, 0x9bc4bc);
-    ec.anchor.set(0.5, 0);
-    ec.position.set(mx + 82, ry + 36);
-    layer.addChild(et, ec);
-
-    const stepX = Math.min(44, Math.floor(890 / Math.max(1, list.length)));
-    list.forEach((d, di) => {
-      const md = makeMiniDie(host.textures, d.el, d.n, { size: stepX < 40 ? 32 : 36, mark: d.mark });
-      md.position.set(mx + 146 + di * stepX, ry + 13);
-      layer.addChild(md);
-    });
-  });
-
   const backBtn = createButton({
     w: 168,
-    h: 46,
+    h: 44,
     label: '返回黑市',
     gold: true,
     fontSize: 17,
     onClick: () => { host.setModal('shop'); host.rebuild(); },
   });
-  backBtn.position.set(STAGE_W * 0.5 - 84, my + mh - 62);
+  backBtn.position.set(STAGE_W * 0.5 - 84, my + mh - 56);
   layer.addChild(backBtn);
 }
 
@@ -1413,73 +1981,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
   const bodyW = mw - 52;
 
   if (activeTab === 'table') {
-    // 1:1 复刻 v14.2 牌型分值参考表：
-    // 左列素色去色仅看点数 (`dicePlain`)，右列彩色看五行 (`dice`)，暗灰 (`diceMuted`) 不参与！
-    const colW = (bodyW - 34) * 0.5;
-    const drawCol = (
-      title: string,
-      order: string[],
-      source: Record<string, readonly [string, number, number]>,
-      isElem: boolean,
-      colX: number,
-    ) => {
-      const th = makeText(title, 19, PALETTE.goldBright, { bold: true });
-      th.position.set(colX, bodyY);
-      const sep = new Graphics();
-      sep.rect(colX, bodyY + 28, colW, 2.5).fill({ color: PALETTE.ironEdge });
-      layer.addChild(th, sep);
-
-      const byName = new Map(Object.values(source).map((v) => [v[0], v]));
-      order.forEach((key, idx) => {
-        const def = byName.get(key);
-        const ex = EXAMPLES[key];
-        if (!def || !ex) return;
-        const [bc, bm] = boosted(key, run);
-        const y = bodyY + 40 + idx * 60;
-        const lineG = new Graphics();
-        lineG.moveTo(colX, y + 54).lineTo(colX + colW, y + 54).stroke({ color: 0x2f3f48, width: 1.5 });
-        layer.addChild(lineG);
-
-        const nm = makeText(key, 19, PALETTE.textCream, { bold: true });
-        nm.position.set(colX + 4, y + 14);
-        layer.addChild(nm);
-
-        // 5 颗像素骰面示例：左列素色去色 (`plain`)，右列彩色 (`color`)，未参与暗灰 (`muted`)！
-        ex.dice.forEach(([el, n], di) => {
-          const tone = di >= ex.activeCount ? 'muted' : isElem ? 'color' : 'plain';
-          const md = makeMiniDie(host.textures, el, n, { tone, size: 38 });
-          md.position.set(colX + 150 + di * 46, y + 7);
-          layer.addChild(md);
-        });
-
-        const valStr = isElem
-          ? `+${def[1] + bc}/+${def[2] + bm}`
-          : `${def[1] + bc}×${def[2] + bm}`;
-        const val = makeText(valStr, 19, bc || bm ? PALETTE.jade : PALETTE.goldBright, { bold: true });
-        val.anchor.set(1, 0);
-        val.position.set(colX + colW - 6, y + 15);
-        layer.addChild(val);
-      });
-    };
-
-    drawCol('点数牌型（基础点×倍率）', POINT_ORDER, POINT, false, mx + 26);
-    drawCol('五行牌型（+点 / +倍）', ELEM_ORDER, ELEM, true, mx + 26 + colW + 34);
-
-    // 1:1 复刻 v14.2 牌型图例说明
-    const legendBox = new Graphics();
-    drawStonePanel(legendBox, mx + 26 + colW + 34, bodyY + 356, colW, 186, { fill: 0x111a21, border: 0x3b4f5a, rivets: false });
-    layer.addChild(legendBox);
-    const legend = makeText(
-      '左列素色仅看点数，右列彩色看五行，暗灰不参与。\n\n' +
-      '•计分骰将自身点数(1~6)加进左框；灵印【术】+2倍、【玄】+25点+3倍、【仙】×1.5。\n' +
-      `•点数成型且五行有效触发复合：+2倍${run.charms.includes(9) ? '（天地共鸣 ×1.5 已生效）' : ''}。\n` +
-      `•纯散点 5 颗皆计点；散点遇有效五行只计五行。${run.charms.includes(8) ? '缩地成寸已生效。' : ''}`,
-      15.5,
-      0xcbdbd5,
-      { wordWrapWidth: colW - 28 },
-    );
-    legend.position.set(mx + 40 + colW + 34, bodyY + 370);
-    layer.addChild(legend);
+    renderHandTableContent(layer, host, mx + 26, bodyY, bodyW, 60);
   } else if (activeTab === 'log') {
     const ch = getCharacter(run.characterId);
     const diff = getDifficulty(run.realm);
@@ -1590,7 +2092,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
       layer.addChild(g);
       const ssp = new Sprite(host.textures.scrolls[sc.id]);
       ssp.anchor.set(0.5); ssp.scale.set(1.4); ssp.position.set(rx + 36, y + 36);
-      const sn = makeText(`${sc.name}  ×${lv}`, 17, lv > 0 ? PALETTE.jade : PALETTE.goldBright, { bold: true });
+      const sn = makeText(lv > 0 ? `${sc.name}  Lv.${lv}` : `${sc.name}  未强化`, 17, lv > 0 ? PALETTE.jade : PALETTE.goldBright, { bold: true });
       sn.position.set(rx + 72, y + 12);
       const sd = makeText(sc.summary, 14, PALETTE.textCream, { wordWrapWidth: colW - 90 });
       sd.position.set(rx + 72, y + 38);

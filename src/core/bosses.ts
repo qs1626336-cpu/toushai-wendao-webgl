@@ -1,14 +1,14 @@
 import type { BossAffixDef, BossAffixId, ElementType, RealmTier } from './types';
 
-/** 待 5 脉角色技能全部实装后再开启 BOSS 负面词条（当前阶段先关闭，保持纯正爽快体验） */
-export const ENABLE_BOSS_AFFIXES = false;
+/** 独立开启 BOSS 负面词条（配合进场图文弹窗与血条左侧「！」重看按钮） */
+export const ENABLE_BOSS_AFFIXES = true;
 
 export const BOSS_AFFIXES: Record<BossAffixId, BossAffixDef> = {
   elem_suppress: {
     id: 'elem_suppress',
     name: '五行断脉',
     shortTag: '断脉',
-    desc: '本局压制指定五行：该属性骰子计分倍率减半，出手时基础点减半。',
+    desc: '本局压制指定五行：一手出骰中含 2 颗及以上被压制属性时，基础点降至 75% 且倍率减半。',
     baseChance: [1, 1],
   },
   dark_mist: {
