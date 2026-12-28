@@ -15,7 +15,14 @@ export const BOSS_AFFIXES: Record<BossAffixId, BossAffixDef> = {
     id: 'dark_mist',
     name: '幽冥黑气',
     shortTag: '黑气',
-    desc: '每轮新骰各有概率被黑气缠绕看不见（出手揭晓，重摇可洗去）。',
+    desc: '每轮新骰各有概率燃起黑焰、点数化作跳动马赛克（保留五行边框；出手揭晓，重摇可洗去）。',
+    baseChance: [1, 3],
+  },
+  ink_veil: {
+    id: 'ink_veil',
+    name: '墨煞吞行',
+    shortTag: '墨煞',
+    desc: '每轮新骰各有概率化作黑焰墨骰、隐去五行属性（保留纯白点数；出手揭晓，重摇可洗去）。',
     baseChance: [1, 3],
   },
   heavy_strike: {
@@ -67,22 +74,23 @@ export const BOSS_AFFIXES: Record<BossAffixId, BossAffixDef> = {
  * - 6  关（忘川渡口）：五行断脉（水脉克火）
  * - 12 关（百鬼夜市）：百鬼劫财
  * - 18 关（悬棺绝壁）：锁存阴风
- * - 24 关（无面神庙）：禁复无常
- * - 30 关（红月荒村）：破甲重击（1.5 血）
+ * - 24 关（无面神庙）：墨煞吞行（黑焰墨骰・隐五行留点数）
+ * - 30 关（红月荒村）：禁复无常（不可连打同点数牌型）
  * - 36 关（倒悬天宫）：蚀法禁符
- * - 40 关（幽冥鬼殿）：幽冥黑气（化神另加天劫二相）
+ * - 40 关（幽冥鬼殿）：幽冥黑气（黑焰马赛克・隐点数留五行；筑基+破甲重击，化神+天劫二相）
  */
 const SIGNATURE_BY_BOSS_SLOT: Array<{ id: BossAffixId; el?: ElementType }> = [
   { id: 'elem_suppress', el: '火' },
   { id: 'coin_thief' },
   { id: 'lock_hold' },
+  { id: 'ink_veil' },
   { id: 'no_repeat' },
-  { id: 'heavy_strike' },
   { id: 'seal_charm' },
 ];
 
 const SECONDARY_POOL: BossAffixId[] = [
   'dark_mist',
+  'ink_veil',
   'heavy_strike',
   'lock_hold',
   'coin_thief',
@@ -116,11 +124,18 @@ export function bossAffixesForStage(
   if (sig.el) base.suppressedEl = sig.el;
   list.push(base);
 
-  // 元婴/化神额外附加确定性次级词条（按关数稳定映射，支持提前预告！）
+  // 元婴/化神额外附加确定性次级词条（按关数稳定映射，避免 dark_mist 与 ink_veil 同场重叠）
   for (let k = 0; k < extraCount; k++) {
-    const cand = SECONDARY_POOL[(slotIdx + k * 2 + realm) % SECONDARY_POOL.length];
-    if (!list.some((a) => a.id === cand)) {
-      list.push({ ...BOSS_AFFIXES[cand] });
+    let picked = false;
+    for (let step = 0; step < SECONDARY_POOL.length && !picked; step++) {
+      const cand = SECONDARY_POOL[(slotIdx + k * 2 + realm + step) % SECONDARY_POOL.length];
+      const conflictVeil =
+        (cand === 'dark_mist' && list.some((a) => a.id === 'ink_veil')) ||
+        (cand === 'ink_veil' && list.some((a) => a.id === 'dark_mist'));
+      if (!conflictVeil && !list.some((a) => a.id === cand)) {
+        list.push({ ...BOSS_AFFIXES[cand] });
+        picked = true;
+      }
     }
   }
   return list;

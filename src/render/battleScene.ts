@@ -226,6 +226,15 @@ export class BattleScene extends Container {
   private multGrowScale = 1;
   private flameSoundLvl = 0;
 
+  // 黑焰诅咒骰动态精灵队列（覆盖翻滚动画、出骰区、新骰盘、拖拽副本，零 Canvas 重绘开销）
+  private cursedAnimNodes: Array<{
+    flameSp: Sprite;
+    faceSp?: Sprite;
+    mode: 'pips' | 'elem';
+    el: ElementType;
+    seed: number;
+  }> = [];
+
   // 飘字、星屑、微弹簧动画与提示条
   private pops: PopEffect[] = [];
   private stars: StarParticle[] = [];
@@ -456,12 +465,33 @@ export class BattleScene extends Container {
       this.shopRefTab = mode === 'shop_pool' ? 'pool' : 'hands';
       this.modal = 'shop_pool';
       this.rebuild();
-    } else if (mode === 'boss' || mode === 'boss_brief' || mode === 'boss6' || mode === 'boss6_brief') {
-      const idx = mode === 'boss6' || mode === 'boss6_brief' ? 5 : 39;
+    } else if (mode === 'boss' || mode === 'boss_brief' || mode === 'boss6' || mode === 'boss6_brief' || mode === 'boss24_brief') {
+      const idx = mode === 'boss6' || mode === 'boss6_brief' ? 5 : mode === 'boss24_brief' ? 23 : 39;
       if (mode === 'boss_brief') this.engine.run.realm = 3;
       this.engine.battle = this.engine.createBattleState(idx);
       this.shownBossBriefStage = this.engine.currentStage().stageNum;
-      this.modal = mode === 'boss_brief' || mode === 'boss6_brief' ? 'boss_brief' : null;
+      this.modal = mode === 'boss_brief' || mode === 'boss6_brief' || mode === 'boss24_brief' ? 'boss_brief' : null;
+      this.rebuild();
+    } else if (mode === 'cursed_dice') {
+      // 实机验收两种黑焰骰同台混排（幽冥黑气马赛克骰 + 墨煞吞行漆黑墨骰）
+      this.engine.battle = this.engine.createBattleState(23);
+      this.shownBossBriefStage = 24;
+      this.modal = null;
+      this.engine.seedDice();
+      this.engine.rollFresh(Date.now());
+      this.engine.battle.keep = [
+        { id: 'k1', el: '火', n: 6 },
+        { id: 'k2', el: '水', n: 5 },
+        { id: 'k3', el: '木', n: 4 },
+      ];
+      this.engine.battle.fresh = [
+        { id: 'f1', el: '金', n: 4, blinded: true, blindedMode: 'pips' },
+        { id: 'f2', el: '木', n: 3, blinded: true, blindedMode: 'pips' },
+        { id: 'f3', el: '火', n: 6, blinded: true, blindedMode: 'elem' },
+        { id: 'f4', el: '土', n: 2, blinded: true, blindedMode: 'elem' },
+        { id: 'f5', el: '水', n: 5 },
+      ];
+      this.engine.battle.selected = ['k1', 'f1', 'f3'];
       this.rebuild();
     } else if (mode === 'flames' || mode === 'final') {
       this.modal = null;
@@ -687,6 +717,25 @@ export class BattleScene extends Container {
     }
     if (this.bossInfoGlowGfx) {
       this.bossInfoGlowGfx.alpha = !this.busy ? 0.25 + pulse * 0.62 : 0.12;
+    }
+
+    // 驱动所有黑焰诅咒骰（翻滚/落盘/出骰/拖拽全程 60fps 像素黑焰 + 跳动马赛克）
+    if (this.cursedAnimNodes.length) {
+      const fIdx = Math.floor(this.elapsed * 11.5);
+      const mIdx = Math.floor(this.elapsed * 9.5);
+      for (let i = this.cursedAnimNodes.length - 1; i >= 0; i--) {
+        const it = this.cursedAnimNodes[i];
+        if (it.flameSp.destroyed || (it.faceSp && it.faceSp.destroyed)) {
+          this.cursedAnimNodes.splice(i, 1);
+          continue;
+        }
+        const fSeq = it.mode === 'elem' ? this.textures.blackFlame.ink : this.textures.blackFlame.mosaic;
+        if (fSeq.length) it.flameSp.texture = fSeq[(fIdx + it.seed) % fSeq.length];
+        if (it.faceSp && it.mode === 'pips') {
+          const mSeq = this.textures.diceMosaic[it.el];
+          if (mSeq?.length) it.faceSp.texture = mSeq[(mIdx + it.seed) % mSeq.length];
+        }
+      }
     }
 
     // 直燃双焰动画 & 三级递进震颤
@@ -1621,6 +1670,31 @@ export class BattleScene extends Container {
    * - `elRing` 五行同色高亮双边 (`elGlow`)
    * - 真实按下拖拽（移动 > 6px 生成放大浮空副本，否则视为点击选入/退回）
    */
+  /** 为骰子挂载 12 帧天照风像素黑焰光环（与验收预览 1:1 像素对齐） */
+  private attachBlackFlameAura(
+    parent: Container,
+    size: number,
+    mode: 'pips' | 'elem',
+    el: ElementType,
+    seed: number,
+    faceSp?: Sprite,
+  ): Sprite {
+    const fSeq = mode === 'elem' ? this.textures.blackFlame.ink : this.textures.blackFlame.mosaic;
+    const flameSp = new Sprite(fSeq[seed % fSeq.length]);
+    flameSp.anchor.set(0.5);
+    flameSp.scale.set(size / 18);
+    flameSp.position.set(0, -size * 0.14);
+    parent.addChildAt(flameSp, 0);
+    this.cursedAnimNodes.push({ flameSp, faceSp, mode, el, seed });
+    return flameSp;
+  }
+
+  private dieAnimSeed(dieId: string): number {
+    let h = 0;
+    for (let i = 0; i < dieId.length; i++) h = (h * 31 + dieId.charCodeAt(i)) | 0;
+    return Math.abs(h);
+  }
+
   private createDieNode(
     die: Die,
     size: number,
@@ -1632,15 +1706,23 @@ export class BattleScene extends Container {
     const c = new Container();
     const col = ELEM_COLORS[die.el];
     const half = size * 0.5;
+    const curseMode: 'pips' | 'elem' | null = die.blinded ? (die.blindedMode ?? 'pips') : null;
+    const seed = this.dieAnimSeed(die.id);
 
     if (used) {
-      // 1:1 复刻 v14.2 源槽「✓ 已选」半透明状态（点击可直接退回出骰区！）
+      // 1:1 复刻 v14.2 源槽「✓ 已选」半透明状态（黑焰骰绝不泄密隐藏信息！）
+      const checkCol = curseMode === 'elem' ? 0x9b92b8 : col.gem;
+      const usedText =
+        curseMode === 'pips'
+          ? `${die.el}?`
+          : curseMode === 'elem'
+            ? `?${die.n}`
+            : `${die.el}${die.n}`;
       const ug = new Graphics();
       drawStonePanel(ug, -half, -half, size, size, { fill: 0x141d23, border: 0x596c75, rivets: false, alpha: 0.78 });
-      // 像素勾号 ✓
-      ug.moveTo(-14, 0).lineTo(-4, 10).lineTo(15, -11).stroke({ color: col.gem, width: 3.5 });
+      ug.moveTo(-14, 0).lineTo(-4, 10).lineTo(15, -11).stroke({ color: checkCol, width: 3.5 });
       c.addChild(ug);
-      const ut = makeText(`${die.el}${die.n}`, 15, col.gem, { bold: true });
+      const ut = makeText(usedText, 15, checkCol, { bold: true });
       ut.anchor.set(0.5);
       ut.position.set(0, half - 17);
       c.addChild(ut);
@@ -1653,102 +1735,103 @@ export class BattleScene extends Container {
       return c;
     }
 
-    if (die.blinded) {
-      const g = new Graphics();
-      drawStonePanel(g, -half, -half, size, size, { fill: 0x160f24, border: 0x9b5de5, rivets: false });
-      g.circle(0, -size * 0.05, size * 0.28).fill({ color: 0x5c2a9d, alpha: 0.55 });
-      c.addChild(g);
-      const qm = makeText('?', Math.round(size * 0.44), 0xdcb8ff, { bold: true, stroke: 0x130824 });
-      qm.anchor.set(0.5);
-      qm.position.set(0, -size * 0.05);
-      const bTag = makeText('黑气', 13, 0xc79bff, { bold: true });
-      bTag.anchor.set(0.5);
-      bTag.position.set(0, half - 12);
-      c.addChild(qm, bTag);
-    } else {
-      // 五行同色高亮双边 (`elGlow`，默认隐藏)
-      const elRing = new Graphics();
-      elRing.rect(-half + 4, -half + 2, size - 8, size - 4).stroke({ color: 0xfff8d0, width: 3 });
-      elRing.rect(-half + 1, -half - 1, size - 2, size + 2).stroke({ color: col.gem, width: 4 });
-      elRing.visible = false;
-      elRing.label = 'elRing';
-      c.addChild(elRing);
+    // 五行同色高亮双边 (`elGlow`，默认隐藏)
+    const elRing = new Graphics();
+    elRing.rect(-half + 4, -half + 2, size - 8, size - 4).stroke({ color: 0xfff8d0, width: 3 });
+    elRing.rect(-half + 1, -half - 1, size - 2, size + 2).stroke({ color: col.gem, width: 4 });
+    elRing.visible = false;
+    elRing.label = 'elRing';
+    c.addChild(elRing);
 
-      // 物理骰子投影
-      const shG = new Graphics();
-      shG.rect(-size * 0.41, -size * 0.37, size * 0.82, size * 0.84).fill({ color: 0x071218, alpha: 0.55 });
-      c.addChild(shG);
+    // 物理骰子投影
+    const shG = new Graphics();
+    shG.rect(-size * 0.41, -size * 0.37, size * 0.82, size * 0.84).fill({ color: 0x071218, alpha: 0.55 });
+    c.addChild(shG);
 
-      const sp = new Sprite(this.textures.dice[dieKey(die.el, die.n)]);
-      sp.anchor.set(0.5);
-      const sc = (size * 0.88) / Math.max(sp.texture.width || 15, sp.texture.height || 16);
-      sp.scale.set(sc);
-      sp.position.set(0, -size * 0.04);
-      sp.label = 'resin';
-      c.addChild(sp);
+    const initTex =
+      curseMode === 'pips'
+        ? this.textures.diceMosaic[die.el][seed % 8]
+        : curseMode === 'elem'
+          ? this.textures.diceInk[die.n]
+          : this.textures.dice[dieKey(die.el, die.n)];
+    const sp = new Sprite(initTex);
+    sp.anchor.set(0.5);
+    const sc = (size * 0.88) / Math.max(sp.texture.width || 15, sp.texture.height || 16);
+    sp.scale.set(sc);
+    sp.position.set(0, -size * 0.04);
+    sp.label = 'resin';
+    c.addChild(sp);
 
-      // 计分高亮点数光罩：对应五行元素色高饱和高亮 + 同色外发光晕（按 6× 基准精准 0px 对齐骰面）
-      const shine = new Sprite(this.textures.pipGlow[dieKey(die.el, die.n)] ?? this.textures.lights[die.n]);
-      shine.anchor.set(0.5);
-      shine.scale.set(this.textures.pipGlow[dieKey(die.el, die.n)] ? sc / 6 : sc);
-      shine.position.set(0, -size * 0.04);
-      shine.visible = false;
-      shine.alpha = 0;
-      shine.label = 'shine';
-      c.addChild(shine);
+    if (curseMode) {
+      this.attachBlackFlameAura(c, size, curseMode, die.el, seed, curseMode === 'pips' ? sp : undefined);
+    }
 
-      // 底部五行铭牌 (`sealBadge`)
-      const badge = new Container();
-      badge.label = 'badge';
-      const g = new Graphics();
-      const bw = Math.round(size * 0.36);
-      const bh = Math.round(size * 0.26);
-      g.rect(-bw * 0.5, half - bh + 2, bw, bh).fill({ color: 0x0a1b23 });
-      g.rect(-bw * 0.5, half - bh + 2, bw, bh).stroke({ color: col.deep, width: 2 });
-      badge.addChild(g);
-      const elTxt = makeText(die.el, Math.max(13, Math.round(bh * 0.72)), col.gem, { bold: true });
-      elTxt.anchor.set(0.5);
-      elTxt.position.set(0, half - bh * 0.5 + 2);
-      badge.addChild(elTxt);
-      c.addChild(badge);
+    // 计分高亮点数光罩：对应五行元素色高饱和高亮 + 同色外发光晕（按 6× 基准精准 0px 对齐骰面）
+    const shine = new Sprite(this.textures.pipGlow[dieKey(die.el, die.n)] ?? this.textures.lights[die.n]);
+    shine.anchor.set(0.5);
+    shine.scale.set(this.textures.pipGlow[dieKey(die.el, die.n)] ? sc / 6 : sc);
+    shine.position.set(0, -size * 0.04);
+    shine.visible = false;
+    shine.alpha = 0;
+    shine.label = 'shine';
+    c.addChild(shine);
 
-      // 灵骰/施法印记角标（术+2 / 玄+3 / 仙×1.5）
-      const mk = die.tempMark || die.mark;
-      if (mk) {
-        const mkLabel = mk === '仙' ? '仙×1.5' : mk === '玄' ? '玄+3' : mk === '强术' ? '术+3' : '术+2';
-        const mkBg = mk === '仙' ? 0x8c2416 : mk === '玄' ? 0x115748 : 0x4e2f70;
-        const mkCol = mk === '仙' ? 0xffd966 : mk === '玄' ? 0x7cf5bc : 0xf5ce81;
-        const mg = new Graphics();
-        const mx0 = inCast ? -half - 2 : half - 44;
-        mg.rect(mx0, -half - 4, 46, 18).fill({ color: mkBg, alpha: 0.96 });
-        mg.rect(mx0, -half - 4, 46, 18).stroke({ color: mkCol, width: 1.5 });
-        c.addChild(mg);
-        const mt = makeText(mkLabel, 11, 0xfff4d0, { bold: true });
-        mt.position.set(mx0 + 3, -half - 2);
-        c.addChild(mt);
-      }
+    // 底部五行铭牌 (`sealBadge`)：墨煞吞行隐五行时改为暗黑「?」
+    const badge = new Container();
+    badge.label = 'badge';
+    const g = new Graphics();
+    const bw = Math.round(size * 0.36);
+    const bh = Math.round(size * 0.26);
+    g.rect(-bw * 0.5, half - bh + 2, bw, bh).fill({ color: 0x0a1b23 });
+    g.rect(-bw * 0.5, half - bh + 2, bw, bh).stroke({ color: curseMode === 'elem' ? 0x4a4361 : col.deep, width: 2 });
+    badge.addChild(g);
+    const elTxt = makeText(
+      curseMode === 'elem' ? '?' : die.el,
+      Math.max(13, Math.round(bh * 0.72)),
+      curseMode === 'elem' ? 0x9b92b8 : col.gem,
+      { bold: true },
+    );
+    elTxt.anchor.set(0.5);
+    elTxt.position.set(0, half - bh * 0.5 + 2);
+    badge.addChild(elTxt);
+    c.addChild(badge);
 
-      if (inCast && !this.busy && !this.tallyActive) {
-        const xb = new Graphics();
-        xb.rect(half - 22, -half, 22, 22).fill({ color: 0x0c1c23 });
-        xb.rect(half - 22, -half, 22, 22).stroke({ color: col.deep, width: 2 });
-        c.addChild(xb);
-        const xt = makeText('×', 16, col.gem, { bold: true });
-        xt.anchor.set(0.5);
-        xt.position.set(half - 11, -half + 11);
-        c.addChild(xt);
-      }
+    // 灵骰/施法印记角标（术+2 / 玄+3 / 仙×1.5）
+    const mk = die.tempMark || die.mark;
+    if (mk) {
+      const mkLabel = mk === '仙' ? '仙×1.5' : mk === '玄' ? '玄+3' : mk === '强术' ? '术+3' : '术+2';
+      const mkBg = mk === '仙' ? 0x8c2416 : mk === '玄' ? 0x115748 : 0x4e2f70;
+      const mkCol = mk === '仙' ? 0xffd966 : mk === '玄' ? 0x7cf5bc : 0xf5ce81;
+      const mg = new Graphics();
+      const mx0 = inCast ? -half - 2 : half - 44;
+      mg.rect(mx0, -half - 4, 46, 18).fill({ color: mkBg, alpha: 0.96 });
+      mg.rect(mx0, -half - 4, 46, 18).stroke({ color: mkCol, width: 1.5 });
+      c.addChild(mg);
+      const mt = makeText(mkLabel, 11, 0xfff4d0, { bold: true });
+      mt.position.set(mx0 + 3, -half - 2);
+      c.addChild(mt);
+    }
 
-      if (die.locked) {
-        const lg = new Graphics();
-        lg.rect(-half, -half, size, size).fill({ color: 0x091a28, alpha: 0.62 });
-        lg.rect(-half, -half, size, size).stroke({ color: PALETTE.cyan, width: 2 });
-        c.addChild(lg);
-        const lt = makeText('锁', 24, PALETTE.cyan, { bold: true, stroke: 0x061018 });
-        lt.anchor.set(0.5);
-        lt.position.set(0, -size * 0.05);
-        c.addChild(lt);
-      }
+    if (inCast && !this.busy && !this.tallyActive) {
+      const xb = new Graphics();
+      xb.rect(half - 22, -half, 22, 22).fill({ color: 0x0c1c23 });
+      xb.rect(half - 22, -half, 22, 22).stroke({ color: curseMode === 'elem' ? 0x4a4361 : col.deep, width: 2 });
+      c.addChild(xb);
+      const xt = makeText('×', 16, curseMode === 'elem' ? 0x9b92b8 : col.gem, { bold: true });
+      xt.anchor.set(0.5);
+      xt.position.set(half - 11, -half + 11);
+      c.addChild(xt);
+    }
+
+    if (die.locked) {
+      const lg = new Graphics();
+      lg.rect(-half, -half, size, size).fill({ color: 0x091a28, alpha: 0.62 });
+      lg.rect(-half, -half, size, size).stroke({ color: PALETTE.cyan, width: 2 });
+      c.addChild(lg);
+      const lt = makeText('锁', 24, PALETTE.cyan, { bold: true, stroke: 0x061018 });
+      lt.anchor.set(0.5);
+      lt.position.set(0, -size * 0.05);
+      c.addChild(lt);
     }
 
     if (interactive && !die.locked && !this.busy && this.engine.battle.phase === 'choose') {
@@ -2019,6 +2102,8 @@ export class BattleScene extends Container {
       const dieSize = seed ? 98 : ZONES.freshSize;
       const bodies: TumbleBody[] = rolledDice.map((d, idx) => {
         const vis = this.engine.visibleDie(d);
+        const curseMode: 'pips' | 'elem' | null = vis.blinded ? (vis.blindedMode ?? 'pips') : null;
+        const animSeed = this.dieAnimSeed(vis.id);
         const p = scatter[idx];
         const scatterX = trayCx + p.x;
         const scatterY = trayCy + p.y;
@@ -2038,12 +2123,23 @@ export class BattleScene extends Container {
         sh.rect(-dieSize * 0.4, -dieSize * 0.35, dieSize * 0.8, dieSize * 0.8).fill({ color: 0x061018, alpha: 0.5 });
         node.addChild(sh);
 
-        const resin = new Sprite(this.textures.dice[dieKey(vis.el, vis.n)]);
+        // 彻底杜绝穿帮：从揭盅滚落第 0 帧起，黑焰诅咒骰即以马赛克 / 漆黑墨骰 + 动态黑焰形态现身！
+        const initResinTex =
+          curseMode === 'pips'
+            ? this.textures.diceMosaic[vis.el][animSeed % 8]
+            : curseMode === 'elem'
+              ? this.textures.diceInk[vis.n]
+              : this.textures.dice[dieKey(vis.el, vis.n)];
+        const resin = new Sprite(initResinTex);
         resin.anchor.set(0.5);
         const baseScale = (dieSize * 0.88) / Math.max(resin.texture.width || 15, resin.texture.height || 16);
         resin.scale.set(baseScale);
         resin.position.set(0, -dieSize * 0.04);
         node.addChild(resin);
+
+        if (curseMode) {
+          this.attachBlackFlameAura(node, dieSize, curseMode, vis.el, animSeed, curseMode === 'pips' ? resin : undefined);
+        }
 
         const shine = new Sprite(this.textures.lights[vis.n]);
         shine.anchor.set(0.5);
@@ -2058,8 +2154,13 @@ export class BattleScene extends Container {
         const bh = Math.round(dieSize * 0.26);
         const bg = new Graphics();
         bg.rect(-bw * 0.5, dieSize * 0.5 - bh + 2, bw, bh).fill({ color: 0x0a1b23 });
-        bg.rect(-bw * 0.5, dieSize * 0.5 - bh + 2, bw, bh).stroke({ color: col.deep, width: 2 });
-        const bt = makeText(vis.el, Math.max(13, Math.round(bh * 0.72)), col.gem, { bold: true });
+        bg.rect(-bw * 0.5, dieSize * 0.5 - bh + 2, bw, bh).stroke({ color: curseMode === 'elem' ? 0x4a4361 : col.deep, width: 2 });
+        const bt = makeText(
+          curseMode === 'elem' ? '?' : vis.el,
+          Math.max(13, Math.round(bh * 0.72)),
+          curseMode === 'elem' ? 0x9b92b8 : col.gem,
+          { bold: true },
+        );
         bt.anchor.set(0.5);
         bt.position.set(0, dieSize * 0.5 - bh * 0.5 + 2);
         badge.addChild(bg, bt);
@@ -2132,8 +2233,17 @@ export class BattleScene extends Container {
           const Y = a.scatterY - a.p.y * 0.48 * q * q + Math.cos(a.phase) * 17 * q - h;
           const f = Math.round(6 * q * q);
           if (a.curFrame !== f) {
-            const frames = this.textures.diceSpin[dieKey(a.die.el, a.die.n)];
-            if (frames?.[f]) a.resin.texture = frames[f];
+            const cMode = a.die.blinded ? (a.die.blindedMode ?? 'pips') : null;
+            if (cMode === 'pips') {
+              const mFrames = this.textures.diceMosaic[a.die.el];
+              if (mFrames?.length) a.resin.texture = mFrames[(f + this.dieAnimSeed(a.die.id)) % mFrames.length];
+            } else if (cMode === 'elem') {
+              const spinN = f === 0 ? a.die.n : ((a.die.n + f - 1) % 6) + 1;
+              a.resin.texture = this.textures.diceInk[spinN];
+            } else {
+              const frames = this.textures.diceSpin[dieKey(a.die.el, a.die.n)];
+              if (frames?.[f]) a.resin.texture = frames[f];
+            }
             a.curFrame = f;
           }
           a.node.position.set(X, Y);
@@ -2149,9 +2259,16 @@ export class BattleScene extends Container {
       await Promise.all([liftPromise, tumblePromise]);
       this.cupSprite.visible = false;
 
-      // 落定后确保回到清晰正面贴图并显示五行底标
+      // 落定后确保回到清晰正面贴图并显示底标（黑焰诅咒骰绝不切回明面！）
       for (const a of bodies) {
-        a.resin.texture = this.textures.dice[dieKey(a.die.el, a.die.n)];
+        const cMode = a.die.blinded ? (a.die.blindedMode ?? 'pips') : null;
+        if (cMode === 'pips') {
+          a.resin.texture = this.textures.diceMosaic[a.die.el][this.dieAnimSeed(a.die.id) % 8];
+        } else if (cMode === 'elem') {
+          a.resin.texture = this.textures.diceInk[a.die.n];
+        } else {
+          a.resin.texture = this.textures.dice[dieKey(a.die.el, a.die.n)];
+        }
         a.badge.visible = true;
       }
       this.setFormulaAndNote(undefined, seed ? '初始存骰' : again ? '重摇结果' : '本轮新骰');
@@ -2250,7 +2367,7 @@ export class BattleScene extends Container {
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i];
       h.luckHalo.visible = true;
-      h.shine.alpha = 1;
+      if (!h.die.blinded || h.die.blindedMode === 'elem') h.shine.alpha = 1;
       const baseY = h.node.y;
       this.addSpring(h.node, 0.3, (q) => {
         const peak = Math.sin(q * Math.PI);
@@ -2646,6 +2763,14 @@ export class BattleScene extends Container {
     this.cancelDrag();
     try {
     const handSnapshot = this.engine.selectedDice();
+    const cursedCastIds = new Set(handSnapshot.filter((d) => d.blinded).map((d) => d.id));
+    // 出手瞬间驱散所选 5 颗骰子上的黑焰诅咒，重绘时直接揭晓真身并爆出紫黑焰星！
+    for (const d of [...this.engine.battle.keep, ...this.engine.battle.fresh]) {
+      if (this.engine.battle.selected.includes(d.id)) {
+        d.blinded = false;
+        d.blindedMode = undefined;
+      }
+    }
     const stBefore = this.engine.currentStage();
     const enemyHpBefore = this.engine.battle.enemyHP;
     const playerHpBefore = this.engine.battle.hpHalf;
@@ -2689,6 +2814,13 @@ export class BattleScene extends Container {
     this.multWrap.scale.set(1);
     this.crossSp.scale.set(1);
     this.rebuild();
+    if (cursedCastIds.size > 0) {
+      this.castDiceNodes.forEach((item) => {
+        if (cursedCastIds.has(item.dieId)) {
+          this.spawnStars(item.cx, item.cy, 0x9b6bff, 14);
+        }
+      });
+    }
 
     // 调用无头核心引擎计算本手结果
     const outcome = this.engine.castSelectedHand(Date.now());

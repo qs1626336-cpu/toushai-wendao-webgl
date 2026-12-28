@@ -1476,23 +1476,52 @@ function buildBossAffixVisual(
       break;
     }
     case 'dark_mist': {
+      const els: ElementType[] = ['火', '水'];
       for (let i = 0; i < 2; i++) {
-        const mx = 18 + i * 50;
-        const mg = new Graphics();
-        drawStonePanel(mg, mx, cy - 30, 42, 42, { fill: 0x1a102b, border: 0x9b5de5, rivets: false });
-        mg.circle(mx + 21, cy - 10, 12).fill({ color: 0x5c2a9d, alpha: 0.65 });
-        const q = makeText('?', 22, 0xe4c7ff, { bold: true });
-        q.anchor.set(0.5);
-        q.position.set(mx + 21, cy - 10);
-        c.addChild(mg, q);
+        const cx = 38 + i * 50;
+        const cy2 = cy - 8;
+        const fl = new Sprite(textures.blackFlame.mosaic[i * 4]);
+        fl.anchor.set(0.5);
+        fl.scale.set(42 / 18);
+        fl.position.set(cx, cy2 - 6);
+        const sp = new Sprite(textures.diceMosaic[els[i]][i * 3]);
+        sp.anchor.set(0.5);
+        sp.scale.set(36 / 15);
+        sp.position.set(cx, cy2);
+        c.addChild(fl, sp);
       }
-      const ar = makeText('重摇➔', 14, 0x9cf0d4, { bold: true });
-      ar.position.set(122, cy - 18);
-      const rev = makeMiniDie(textures, '水', 6, { size: 42 });
-      rev.position.set(174, cy - 30);
-      const cap = makeText('隐藏点数与五行 · 重摇可洗去', 12.5, 0xd8b8ff, { bold: true });
+      const ar = makeText('重摇➔', 13.5, 0x9cf0d4, { bold: true });
+      ar.position.set(118, cy - 16);
+      const rev = makeMiniDie(textures, '火', 6, { size: 40 });
+      rev.position.set(174, cy - 28);
+      const cap = makeText('留五行框 · 点数化作跳动马赛克', 12.5, 0xd8b8ff, { bold: true });
       cap.anchor.set(0.5, 0);
-      cap.position.set(boxW * 0.5, boxH - 24);
+      cap.position.set(boxW * 0.5, boxH - 22);
+      c.addChild(ar, rev, cap);
+      break;
+    }
+    case 'ink_veil': {
+      const ns = [5, 6];
+      for (let i = 0; i < 2; i++) {
+        const cx = 38 + i * 50;
+        const cy2 = cy - 8;
+        const fl = new Sprite(textures.blackFlame.ink[i * 4]);
+        fl.anchor.set(0.5);
+        fl.scale.set(42 / 18);
+        fl.position.set(cx, cy2 - 6);
+        const sp = new Sprite(textures.diceInk[ns[i]]);
+        sp.anchor.set(0.5);
+        sp.scale.set(36 / 15);
+        sp.position.set(cx, cy2);
+        c.addChild(fl, sp);
+      }
+      const ar = makeText('重摇➔', 13.5, 0x9cf0d4, { bold: true });
+      ar.position.set(118, cy - 16);
+      const rev = makeMiniDie(textures, '金', 6, { size: 40 });
+      rev.position.set(174, cy - 28);
+      const cap = makeText('留纯白点数 · 隐去所有五行色彩', 12.5, 0xc9d6e8, { bold: true });
+      cap.anchor.set(0.5, 0);
+      cap.position.set(boxW * 0.5, boxH - 22);
       c.addChild(ar, rev, cap);
       break;
     }
@@ -1619,7 +1648,12 @@ function bossAffixMeta(affix: BossAffixDef): { badge: string; tip: string } {
     case 'dark_mist':
       return {
         badge: `每回合触发 · 单颗概率 ${ch}`,
-        tip: '点击「重摇」可立刻洗去未选新骰上的黑气；实在没重摇也可直接打出，出手瞬间自动揭晓点数。',
+        tip: '保留彩色五行框！可按五行凑五同/五行齐全，或点「重摇」洗去黑焰马赛克；直接打出会在结算瞬间揭晓点数。',
+      };
+    case 'ink_veil':
+      return {
+        badge: `每回合触发 · 单颗概率 ${ch}`,
+        tip: '保留清晰白点数！可稳打顺子/三带二等点数牌型，或点「重摇」洗去黑焰；直接打出会在结算瞬间揭晓五行。',
       };
     case 'heavy_strike':
       return {
@@ -3044,19 +3078,34 @@ function buildRelicCastModal(layer: Container, host: ModalHost): void {
     const pickIdx = host.relicTargets.indexOf(die.id);
     const picked = pickIdx >= 0;
     const vis = host.engine.visibleDie(die);
+    const cMode = vis.blinded ? (vis.blindedMode ?? 'pips') : null;
     const tile = new Container();
     tile.position.set(sx + i * (dSize + gap), my + 74);
     const tg = new Graphics();
     drawStonePanel(tg, 0, 0, dSize, dSize + 24, {
       fill: picked ? 0x45351e : 0x121b22,
-      border: picked ? PALETTE.goldBright : ELEM_COLORS[vis.el].gem,
+      border: picked ? PALETTE.goldBright : cMode === 'elem' ? 0x5c5478 : ELEM_COLORS[vis.el].gem,
       rivets: false,
     });
     tile.addChild(tg);
-    const md = makeMiniDie(host.textures, vis.el, vis.n, { size: 52, mark: vis.mark });
-    md.position.set((dSize - 52) * 0.5, 16);
-    tile.addChild(md);
-    const lbl = makeText(`${vis.el}${vis.n}`, 14, ELEM_COLORS[vis.el].gem, { bold: true });
+    if (cMode === 'pips' || cMode === 'elem') {
+      const fl = new Sprite(cMode === 'elem' ? host.textures.blackFlame.ink[i % 12] : host.textures.blackFlame.mosaic[i % 12]);
+      fl.anchor.set(0.5);
+      fl.scale.set(52 / 18);
+      fl.position.set(dSize * 0.5, 36);
+      const sp = new Sprite(cMode === 'elem' ? host.textures.diceInk[vis.n] : host.textures.diceMosaic[vis.el][i % 8]);
+      sp.anchor.set(0.5);
+      sp.scale.set(46 / 15);
+      sp.position.set(dSize * 0.5, 42);
+      tile.addChild(fl, sp);
+    } else {
+      const md = makeMiniDie(host.textures, vis.el, vis.n, { size: 52, mark: vis.mark });
+      md.position.set((dSize - 52) * 0.5, 16);
+      tile.addChild(md);
+    }
+    const lblText = cMode === 'pips' ? `${vis.el}?` : cMode === 'elem' ? `?${vis.n}` : `${vis.el}${vis.n}`;
+    const lblCol = cMode === 'elem' ? 0xb4abc9 : ELEM_COLORS[vis.el].gem;
+    const lbl = makeText(lblText, 14, lblCol, { bold: true });
     lbl.anchor.set(0.5);
     lbl.position.set(dSize * 0.5, dSize + 10);
     tile.addChild(lbl);
@@ -3125,21 +3174,29 @@ function buildRelicCastModal(layer: Container, host: ModalHost): void {
   const changed = chosenDice.filter((d) => mods[d.id]);
 
   if (changed.length > 0) {
-    const pairW = 136;
-    const psx = STAGE_W * 0.5 - (changed.length * pairW) * 0.5;
-    changed.forEach((d, i) => {
-      const out = { ...d, ...mods[d.id] };
-      const px = psx + i * pairW;
-      const pg = new Graphics();
-      drawStonePanel(pg, px, my + 258, pairW - 12, 54, { fill: 0x0c202a, border: 0x486a74, rivets: false });
-      const d1 = makeMiniDie(host.textures, d.el, d.n, { size: 36, mark: d.mark });
-      d1.position.set(px + 10, my + 266);
-      const ar = makeText('➔', 18, 0xffd978, { bold: true });
-      ar.position.set(px + 52, my + 272);
-      const d2 = makeMiniDie(host.textures, out.el, out.n, { size: 36, mark: out.tempMark || out.mark });
-      d2.position.set(px + 78, my + 266);
-      layer.addChild(pg, d1, ar, d2);
-    });
+    const hasBlinded = changed.some((d) => d.blinded);
+    if (hasBlinded) {
+      const ht = makeText('目标含黑焰骰：施法将驱散黑焰并立即生效！', 17, 0xd8b8ff, { bold: true });
+      ht.anchor.set(0.5);
+      ht.position.set(STAGE_W * 0.5, my + 284);
+      layer.addChild(ht);
+    } else {
+      const pairW = 136;
+      const psx = STAGE_W * 0.5 - (changed.length * pairW) * 0.5;
+      changed.forEach((d, i) => {
+        const out = { ...d, ...mods[d.id] };
+        const px = psx + i * pairW;
+        const pg = new Graphics();
+        drawStonePanel(pg, px, my + 258, pairW - 12, 54, { fill: 0x0c202a, border: 0x486a74, rivets: false });
+        const d1 = makeMiniDie(host.textures, d.el, d.n, { size: 36, mark: d.mark });
+        d1.position.set(px + 10, my + 266);
+        const ar = makeText('➔', 18, 0xffd978, { bold: true });
+        ar.position.set(px + 52, my + 272);
+        const d2 = makeMiniDie(host.textures, out.el, out.n, { size: 36, mark: out.tempMark || out.mark });
+        d2.position.set(px + 78, my + 266);
+        layer.addChild(pg, d1, ar, d2);
+      });
+    }
   } else {
     const hintStr = enough
       ? '骰面没有变化，请重新指定目标'

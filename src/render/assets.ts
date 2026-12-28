@@ -4,6 +4,7 @@ import type { ElementType } from '../core/types';
 import {
   type BaguaTextures,
   buildBaguaTextures,
+  buildBlackFlameDiceTextures,
   buildDetailedIconTexture,
   buildDiceSpinFrames,
   buildDiceToneVariants,
@@ -26,6 +27,12 @@ export interface GameTextures {
   diceSpin: Record<string, Texture[]>;
   /** 五行同色高饱和点数高亮贴图（6× 基准分辨率 + 外发光晕，按 `火-6` 索引） */
   pipGlow: Record<string, Texture>;
+  /** 墨煞吞行（隐五行留点数）：1..6 漆黑墨骰贴图 */
+  diceInk: Record<number, Texture>;
+  /** 幽冥黑气（隐点数留五行）：五行各 8 帧跳动马赛克骰贴图 */
+  diceMosaic: Record<string, Texture[]>;
+  /** 12 帧像素黑焰光环动画帧（mosaic / ink） */
+  blackFlame: { mosaic: Texture[]; ink: Texture[] };
   lights: Record<number, Texture>;
   ui: Record<string, Texture>;
   charms: Record<number, Texture>;
@@ -117,6 +124,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
   const diceSpin = buildDiceSpinFrames(rawDice, ELEMENTS);
   const { plain: dicePlain, muted: diceMuted } = buildDiceToneVariants(rawDice, ELEMENTS);
   const pipGlow = buildPipGlowTextures(rawLights, ELEMENTS);
+  const { diceInk, diceMosaic, blackFlame } = buildBlackFlameDiceTextures(rawDice, rawLights, ELEMENTS);
   const lights: Record<number, Texture> = {};
   for (let n = 1; n <= 6; n++) lights[n] = map[`light_${n}`];
 
@@ -141,6 +149,9 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     diceMuted,
     diceSpin,
     pipGlow,
+    diceInk,
+    diceMosaic,
+    blackFlame,
     lights,
     ui: {
       guide: map.ui_guide,

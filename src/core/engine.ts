@@ -233,7 +233,7 @@ export class GameEngine {
     const resist = effectiveResist(this.run);
     let debuffCount = 0;
 
-    // 1. 幽冥黑气：随机缠绕新骰（上限最多 2~3 颗，防 5 颗全黑劝退）
+    // 1. 幽冥黑气：随机缠绕新骰点数为跳动马赛克（保留五行边框，上限最多 2~3 颗）
     const mist = st.affixes.find((a) => a.id === 'dark_mist');
     if (mist) {
       const baseNum = (mist.baseChance?.[0] ?? 1) + diff.bossDebuffBonus;
@@ -245,10 +245,34 @@ export class GameEngine {
       });
       for (const idx of res.hits) {
         this.battle.fresh[idx].blinded = true;
+        this.battle.fresh[idx].blindedMode = 'pips';
         debuffCount++;
       }
-      if (res.hits.length) events.push(`幽冥黑气缠绕了 ${res.hits.length} 颗新骰！`);
+      if (res.hits.length) events.push(`幽冥黑气遮蔽了 ${res.hits.length} 颗新骰点数！`);
       if (res.resistedCount > 0) this.grantImmuneReward(events, '黑气');
+    }
+
+    // 1b. 墨煞吞行：随机将新骰化作黑焰墨骰（隐去五行属性，保留纯白点数，上限最多 2~3 颗）
+    const ink = st.affixes.find((a) => a.id === 'ink_veil');
+    if (ink) {
+      const baseNum = (ink.baseChance?.[0] ?? 1) + diff.bossDebuffBonus;
+      const baseDen = ink.baseChance?.[1] ?? 3;
+      const maxInk = this.run.realm >= 2 ? 3 : 2;
+      const uncursedIndices = this.battle.fresh
+        .map((d, idx) => (d.blinded ? -1 : idx))
+        .filter((idx) => idx >= 0);
+      const res = rollCappedDebuffs(uncursedIndices.length, baseNum, baseDen, maxInk, {
+        resistRate: resist,
+        rng: this.rng,
+      });
+      for (const hitPos of res.hits) {
+        const idx = uncursedIndices[hitPos];
+        this.battle.fresh[idx].blinded = true;
+        this.battle.fresh[idx].blindedMode = 'elem';
+        debuffCount++;
+      }
+      if (res.hits.length) events.push(`墨煞吞行隐去了 ${res.hits.length} 颗新骰五行！`);
+      if (res.resistedCount > 0) this.grantImmuneReward(events, '墨煞');
     }
 
     // 2. 锁存阴风：有概率锁住最右 1 颗存骰
@@ -301,7 +325,7 @@ export class GameEngine {
   rollFresh(nowMs: number = Date.now(), deferLuckCoins = false): { luckReward: LuckReward | null; events: string[] } {
     if (this.battle.phase !== 'ready') return { luckReward: null, events: [] };
     for (const d of this.battle.keep) d.locked = false;
-    this.battle.fresh = this.battle.rolled = this.draw(5).map((d) => ({ ...d, blinded: false }));
+    this.battle.fresh = this.battle.rolled = this.draw(5).map((d) => ({ ...d, blinded: false, blindedMode: undefined }));
     this.battle.selected = [];
     this.battle.bloodBurnedThisHand = false;
     this.battle.phase = 'choose';
@@ -328,7 +352,7 @@ export class GameEngine {
     if (!looseIndices.length) return { luckReward: null, rerolledIds: [] };
 
     const count = Math.min(looseIndices.length, Math.max(1, this.battle.pool.length));
-    const drawn = this.draw(count).map((d) => ({ ...d, blinded: false }));
+    const drawn = this.draw(count).map((d) => ({ ...d, blinded: false, blindedMode: undefined }));
     const rerolledIds: string[] = [];
     for (let k = 0; k < drawn.length; k++) {
       const slot = looseIndices[k];
@@ -408,7 +432,7 @@ export class GameEngine {
     this.run.coins -= 2;
     this.battle.pool = shuffle(runPool(this.run), this.rng);
     this.battle.keep = this.draw(3);
-    this.battle.fresh = this.draw(5).map((d) => ({ ...d, blinded: false }));
+    this.battle.fresh = this.draw(5).map((d) => ({ ...d, blinded: false, blindedMode: undefined }));
     this.battle.selected = [];
     this.battle.mods = {};
     this.battle.phase = 'choose';
@@ -478,6 +502,7 @@ export class GameEngine {
         tempMark: this.run.realm >= 2 ? '玄' : '术',
       };
       target.blinded = false;
+      target.blindedMode = undefined;
       this.battle.charSkillUsesLeft -= 1;
       return { ok: true, msg: `乾坤翻面：${vis.el}${vis.n} → ${vis.el}${flipped}！` };
     }
@@ -513,7 +538,7 @@ export class GameEngine {
     const mods = transformDice(this.run.bag, targets.map((d) => this.visibleDie(d)), param);
     if (!Object.keys(mods).length) return { ok: false, msg: '目标骰面未发生变化' };
     Object.assign(this.battle.mods, mods);
-    for (const d of targets) d.blinded = false;
+    for (const d of targets) { d.blinded = false; d.blindedMode = undefined; }
     this.battle.bagUsed = true;
     return { ok: true, msg: `施放【${RELICS[this.run.bag].name}】成功！` };
   }
@@ -528,7 +553,7 @@ export class GameEngine {
     // 出手揭晓黑气骰真身
     const keptSnapshot = this.battle.keep.map((d) => this.visibleDie(d));
     const freshSnapshot = this.battle.fresh.map((d) => this.visibleDie(d));
-    for (const d of this.battle.fresh) d.blinded = false;
+    for (const d of this.battle.fresh) { d.blinded = false; d.blindedMode = undefined; }
     const hand = this.selectedDice();
     const elapsedMs = this.battle.turnReadyAt > 0 ? Math.max(0, nowMs - this.battle.turnReadyAt) : 99999;
 
@@ -581,7 +606,7 @@ export class GameEngine {
       .concat(leftToRight)
       .filter((d) => !this.battle.selected.includes(d.id))
       .slice(0, 3)
-      .map((d) => ({ ...d, blinded: false, locked: false }));
+      .map((d) => ({ ...d, blinded: false, blindedMode: undefined, locked: false }));
 
     this.battle.keep = kept;
     this.battle.fresh = [];

@@ -785,6 +785,238 @@ export function buildPipGlowTextures(
   return out;
 }
 
+export interface BlackFlameDiceTextures {
+  /** 墨煞吞行（隐五行留点数）：1..6 漆黑墨玉骰 + 骨白清晰点数（15×16） */
+  diceInk: Record<number, Texture>;
+  /** 幽冥黑气（隐点数留五行）：五行各 8 帧跳动像素马赛克骰（保留真实五行边框，15×16） */
+  diceMosaic: Record<string, Texture[]>;
+  /** 12 帧无缝循环天照风像素黑焰光环（28×30，含幽紫/冷灰 1px 锋利外缘 + 飘升黑灰火星） */
+  blackFlame: { mosaic: Texture[]; ink: Texture[] };
+}
+
+/**
+ * 离线预烘焙黑焰诅咒双技能全部像素纹理（零每帧 Canvas 重绘开销）：
+ * - 幽冥黑气（pips）：保留真实五行边框 + 8 帧跳动马赛克内面 + 12 帧黑焰
+ * - 墨煞吞行（elem）：漆黑墨玉 15×16 骰身 + 清晰骨白 1..6 点数 + 12 帧黑焰
+ */
+export function buildBlackFlameDiceTextures(
+  rawDice: Record<string, HTMLImageElement>,
+  rawLights: Record<number, HTMLImageElement>,
+  elements: readonly string[],
+): BlackFlameDiceTextures {
+  const diceInk: Record<number, Texture> = {};
+  const diceMosaic: Record<string, Texture[]> = {};
+
+  // 读取真实原骰透明轮廓，确保漆黑墨骰轮廓 1:1 像素一致
+  const refImg = rawDice['火-1'] ?? Object.values(rawDice)[0];
+  const refCv = document.createElement('canvas');
+  refCv.width = 15;
+  refCv.height = 16;
+  const refCtx = refCv.getContext('2d')!;
+  if (refImg?.naturalWidth) refCtx.drawImage(refImg, 0, 0, 15, 16);
+  const refData = refCtx.getImageData(0, 0, 15, 16).data;
+
+  // 1. 烘焙 1..6 漆黑墨骰
+  for (let n = 1; n <= 6; n++) {
+    const cv = document.createElement('canvas');
+    cv.width = 15;
+    cv.height = 16;
+    const ctx = cv.getContext('2d')!;
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 15; x++) {
+        const a = refData[(y * 15 + x) * 4 + 3];
+        if (a < 10) continue;
+        const isOuter = x === 0 || x === 14 || y === 0 || y === 15;
+        const isBottomLip = y === 14;
+        const isTopInner = y === 1 && x >= 2 && x <= 12;
+        const isSideInner = (x === 1 || x === 13) && y >= 2 && y <= 13;
+        ctx.fillStyle = isOuter
+          ? '#060609'
+          : isBottomLip
+            ? '#1c1a26'
+            : isTopInner
+              ? '#312d42'
+              : isSideInner
+                ? '#221f2e'
+                : '#121119';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    ctx.fillStyle = '#4b4563';
+    ctx.fillRect(2, 0, 11, 1);
+    ctx.fillStyle = '#2b273a';
+    ctx.fillRect(1, 14, 13, 1);
+
+    const lightImg = rawLights[n];
+    if (lightImg?.naturalWidth) {
+      const lcv = document.createElement('canvas');
+      lcv.width = 15;
+      lcv.height = 16;
+      const lctx = lcv.getContext('2d')!;
+      lctx.drawImage(lightImg, 0, 0, 15, 16);
+      const ldata = lctx.getImageData(0, 0, 15, 16).data;
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 15; x++) {
+          if (ldata[(y * 15 + x) * 4 + 3] > 20) {
+            const botEdge = y + 1 >= 16 || ldata[((y + 1) * 15 + x) * 4 + 3] <= 20;
+            ctx.fillStyle = botEdge ? '#b9b1d4' : '#f7f5ff';
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+    }
+    const tex = Texture.from(cv);
+    tex.source.scaleMode = 'nearest';
+    diceInk[n] = tex;
+  }
+
+  // 2. 烘焙五行各 8 帧马赛克骰（保留真实彩色五行边框 + 中央 11×11 跳动马赛克）
+  const mosaicPal = ['#0a0810', '#171224', '#281e3d', '#3d2d5c', '#594480', '#846eb0', '#1c1826', '#0e0c14'];
+  const hash = (a: number, b: number, s: number) => {
+    let v = (Math.imul(a, 374761393) + Math.imul(b, 668265263) + Math.imul(s, 1442695041)) | 0;
+    v = Math.imul(v ^ (v >>> 13), 1274126177) | 0;
+    return (v ^ (v >>> 16)) >>> 0;
+  };
+  elements.forEach((el, elIdx) => {
+    const frames: Texture[] = [];
+    const baseImg = rawDice[`${el}-1`];
+    for (let f = 0; f < 8; f++) {
+      const cv = document.createElement('canvas');
+      cv.width = 15;
+      cv.height = 16;
+      const c = cv.getContext('2d')!;
+      if (baseImg?.naturalWidth) c.drawImage(baseImg, 0, 0, 15, 16);
+      c.fillStyle = '#16131f';
+      c.fillRect(1, 1, 13, 13);
+      const tickSeed = f * 17 + elIdx * 53 + 11;
+      for (let my = 2; my <= 12; my++) {
+        for (let mx = 2; mx <= 12; mx++) {
+          const h = hash(mx >> 1, my >> 1, tickSeed);
+          const fine = hash(mx, my, tickSeed + 7);
+          const idx = fine % 5 === 0 ? fine % mosaicPal.length : h % mosaicPal.length;
+          c.fillStyle = mosaicPal[idx];
+          c.fillRect(mx, my, 1, 1);
+        }
+      }
+      for (let k = 0; k < 3; k++) {
+        const sx = 2 + (hash(k, 1, tickSeed) % 11);
+        const sy = 2 + (hash(k, 2, tickSeed) % 11);
+        c.fillStyle = k === 0 ? '#c8b3f5' : '#977ad4';
+        c.fillRect(sx, sy, 1, 1);
+      }
+      const tex = Texture.from(cv);
+      tex.source.scaleMode = 'nearest';
+      frames.push(tex);
+    }
+    diceMosaic[el] = frames;
+  });
+
+  // 3. 烘焙 12 帧无缝循环 28×30 像素黑焰（天照黑炎：纯黑虚无焰芯 + 1px 幽紫/冷灰描边 + 上浮火星）
+  const bakeFlameSeq = (variant: 'mosaic' | 'ink'): Texture[] => {
+    const gw = 28;
+    const gh = 30;
+    const rimCol = variant === 'mosaic' ? '#6c48a8' : '#5a5375';
+    const rimDim = variant === 'mosaic' ? '#3b2361' : '#302c42';
+    const coreDark = '#07060b';
+    const coreMid = '#13101d';
+    const frames: Texture[] = [];
+    const totalF = 12;
+
+    for (let f = 0; f < totalF; f++) {
+      const ph = (f / totalF) * Math.PI * 2;
+      const mask = new Uint8Array(gw * gh);
+
+      for (let x = 3; x <= 24; x++) {
+        const nx = (x - 13.5) / 10.5;
+        const edgeFactor = max(0, 1 - nx * nx * 0.92);
+        const w1 = sin(x * 0.65 + ph * 2);
+        const w2 = cos(x * 1.15 - ph * 3);
+        const flameH = round(3.2 + 5.6 * edgeFactor + w1 * 2.1 + w2 * 1.3);
+        const baseY = 12;
+        for (let dy = 0; dy <= flameH; dy++) {
+          const y = baseY - dy;
+          if (y < 1) continue;
+          const sway = round(sin(ph * 2 + dy * 0.55) * (dy / 6.5));
+          const fx = x + sway;
+          if (fx >= 2 && fx <= 25) {
+            const taper = 1 - dy / max(1, flameH + 1);
+            if (taper > 0.18 || (x + f) % 2 === 0) {
+              mask[y * gw + fx] = dy > flameH - 2 ? 1 : 2;
+            }
+          }
+        }
+      }
+      for (let y = 11; y <= 24; y++) {
+        const sideL = round(1.6 + 1.2 * sin(y * 0.7 - ph * 2));
+        const sideR = round(1.6 + 1.2 * cos(y * 0.7 - ph * 2 + 2));
+        for (let k = 0; k < sideL; k++) {
+          const lx = 4 - k;
+          if (lx >= 1) mask[y * gw + lx] = k === sideL - 1 ? 1 : 2;
+        }
+        for (let k = 0; k < sideR; k++) {
+          const rx = 23 + k;
+          if (rx <= 26) mask[y * gw + rx] = k === sideR - 1 ? 1 : 2;
+        }
+      }
+
+      const cv = document.createElement('canvas');
+      cv.width = gw;
+      cv.height = gh;
+      const ctx = cv.getContext('2d')!;
+
+      for (let y = 1; y < gh - 1; y++) {
+        for (let x = 1; x < gw - 1; x++) {
+          if (mask[y * gw + x] > 0) continue;
+          const n =
+            (mask[(y - 1) * gw + x] > 0 ? 1 : 0) +
+            (mask[(y + 1) * gw + x] > 0 ? 1 : 0) +
+            (mask[y * gw + (x - 1)] > 0 ? 1 : 0) +
+            (mask[y * gw + (x + 1)] > 0 ? 1 : 0);
+          if (n > 0) {
+            ctx.fillStyle = y < 10 ? rimCol : rimDim;
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+      for (let y = 0; y < gh; y++) {
+        for (let x = 0; x < gw; x++) {
+          const m = mask[y * gw + x];
+          if (!m) continue;
+          ctx.fillStyle = m === 1 ? coreMid : coreDark;
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+      // 4 颗无缝上浮黑炎火星
+      for (let i = 0; i < 4; i++) {
+        const prog = ((f / totalF) + i * 0.25) % 1;
+        const ex = round(6 + ((i * 5 + (variant === 'ink' ? 2 : 0)) % 16) + sin(prog * Math.PI * 2 + i) * 1.4);
+        const ey = round(9 - prog * 8);
+        if (ey >= 1 && ey < gh - 1 && ex >= 1 && ex < gw - 1) {
+          ctx.fillStyle = prog > 0.6 ? rimDim : rimCol;
+          ctx.fillRect(ex - 1, ey, 3, 1);
+          ctx.fillRect(ex, ey - 1, 1, 3);
+          ctx.fillStyle = coreDark;
+          ctx.fillRect(ex, ey, 1, 1);
+        }
+      }
+
+      const tex = Texture.from(cv);
+      tex.source.scaleMode = 'nearest';
+      frames.push(tex);
+    }
+    return frames;
+  };
+
+  return {
+    diceInk,
+    diceMosaic,
+    blackFlame: {
+      mosaic: bakeFlameSeq('mosaic'),
+      ink: bakeFlameSeq('ink'),
+    },
+  };
+}
+
 /** 每次加分时从数字像素轮廓顶缘瞬间迸发像素火星（1:1 复刻 v14.2 `burstDigitSparks`） */
 export function burstFlameSparks(state: FlameSurface, count = 6): void {
   const cols = state.cols;

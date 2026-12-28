@@ -19,8 +19,9 @@ export interface Die {
   bonusChips?: number;
   /** 堕火魔燃血赋予的当手万能业火属性 */
   wildEl?: boolean;
-  /** BOSS「幽冥黑气」缠绕状态：隐藏点数与五行，出手揭晓或重摇驱散 */
+  /** BOSS 黑焰诅咒状态（pips=幽冥黑气隐点数留五行 / elem=墨煞吞行隐五行留点数），出手揭晓或重摇洗去 */
   blinded?: boolean;
+  blindedMode?: 'pips' | 'elem';
   /** BOSS「锁存阴风」锁定状态：本回合不可选 */
   locked?: boolean;
 }
@@ -70,6 +71,7 @@ export interface RelicDef {
 export type BossAffixId =
   | 'elem_suppress'
   | 'dark_mist'
+  | 'ink_veil'
   | 'heavy_strike'
   | 'lock_hold'
   | 'no_repeat'

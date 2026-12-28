@@ -55,8 +55,10 @@ test('40-stage schedule: 6-stage BOSS, 40th final BOSS in 幽冥鬼殿, 60+ expo
   assert.equal(bossAffixesForStage(6, 0, 0)[0]?.id, 'elem_suppress');
   assert.equal(stageAt(11, 0).boss, true); // stage 12
   assert.equal(bossAffixesForStage(12, 0, 0)[0]?.id, 'coin_thief');
-  assert.equal(stageAt(29, 0).boss, true); // stage 30
-  assert.equal(bossAffixesForStage(30, 0, 0)[0]?.id, 'heavy_strike');
+  assert.equal(stageAt(23, 0).boss, true); // stage 24: 无面神庙 -> 墨煞吞行
+  assert.equal(bossAffixesForStage(24, 0, 0)[0]?.id, 'ink_veil');
+  assert.equal(stageAt(29, 0).boss, true); // stage 30: 红月荒村 -> 禁复无常
+  assert.equal(bossAffixesForStage(30, 0, 0)[0]?.id, 'no_repeat');
 
   const s40 = stageAt(CLEAR_STAGE - 1, 3);
   assert.equal(s40.finalBoss, true);
@@ -169,4 +171,23 @@ test('character mechanics: 玄符道 bonus coins, 灵光刃 5s/3s speed mult, �
   assert.equal(q1.hit, false);
   assert.equal(eng.run.quenchPity, 1);
   assert.equal(CHARMS.length, 21);
+
+  // Black-flame dual debuff modes: Stage 24 ink_veil -> 'elem', Stage 40 dark_mist -> 'pips', cleared by reroll
+  const engCurse = new GameEngine(() => 0.05);
+  engCurse.startNewRun('xuanfu', 0);
+  engCurse.run.pickedOpening = true;
+  engCurse.run.bonusResist = -1; // 禁用抗性稳定触发
+  engCurse.battle = engCurse.createBattleState(23); // Stage 24: ink_veil
+  engCurse.seedDice();
+  engCurse.rollFresh(1000);
+  const inkHits = engCurse.battle.fresh.filter((d) => d.blinded);
+  assert.ok(inkHits.length >= 1 && inkHits.every((d) => d.blindedMode === 'elem'));
+  engCurse.rerollLoose(2000);
+  assert.equal(engCurse.battle.fresh.some((d) => d.blinded), false);
+
+  engCurse.battle = engCurse.createBattleState(39); // Stage 40: dark_mist
+  engCurse.seedDice();
+  engCurse.rollFresh(3000);
+  const mistHits = engCurse.battle.fresh.filter((d) => d.blinded);
+  assert.ok(mistHits.length >= 1 && mistHits.every((d) => d.blindedMode === 'pips'));
 });
