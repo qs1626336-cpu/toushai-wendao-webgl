@@ -31,6 +31,7 @@ export class HallScene extends Container {
   private textures: GameTextures;
   private onStartRun: (charId: CharacterId, realm: RealmTier) => void;
   private onResumeRun: () => void;
+  private onBackTitle?: () => void;
 
   constructor(
     engine: GameEngine,
@@ -38,6 +39,7 @@ export class HallScene extends Container {
     callbacks: {
       onStartRun: (charId: CharacterId, realm: RealmTier) => void;
       onResumeRun: () => void;
+      onBackTitle?: () => void;
     },
   ) {
     super();
@@ -45,6 +47,7 @@ export class HallScene extends Container {
     this.textures = textures;
     this.onStartRun = callbacks.onStartRun;
     this.onResumeRun = callbacks.onResumeRun;
+    this.onBackTitle = callbacks.onBackTitle;
 
     this.addChild(this.bgLayer, this.uiLayer, this.modalLayer);
 
@@ -155,6 +158,9 @@ export class HallScene extends Container {
       saveProfile(prof);
       this.rebuild();
     });
+    if (this.onBackTitle) {
+      addTopBtn('返回封面', 96, () => this.onBackTitle!(), 0x5c727d);
+    }
     addTopBtn(`音乐 ${prof.settings.musicOn ? '开' : '关'}`, 94, () => {
       prof.settings.musicOn = !prof.settings.musicOn;
       soundEngine.setFlags(prof.settings.musicOn, prof.settings.soundOn);

@@ -2322,6 +2322,24 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
 }
 
 /** 1:1 复刻 v14.2 4 页图文《新手问道指南》（含真实像素骰、素色点数示例、符箓/法器图标与血条节点） */
+export function renderTutorialOverlay(
+  layer: Container,
+  opts: {
+    textures: GameTextures;
+    step: number;
+    setStep: (s: number) => void;
+    onDone: () => void;
+  },
+): void {
+  buildTutorialModal(layer, {
+    textures: opts.textures,
+    tutorialStep: opts.step,
+    setTutorialStep: opts.setStep,
+    onTutorialDone: opts.onDone,
+    rebuild: () => {},
+  } as unknown as ModalHost);
+}
+
 function buildTutorialModal(layer: Container, host: ModalHost): void {
   const step = Math.max(0, Math.min(3, host.tutorialStep));
   const mw = 1180;

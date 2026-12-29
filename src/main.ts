@@ -2,6 +2,7 @@ import { Application, Container, Graphics } from 'pixi.js';
 import { GameEngine } from './core/engine';
 import { loadAllTextures } from './render/assets';
 import { STAGE_H, STAGE_W, computeStageViewport } from './render/layout';
+import { TitleScene } from './render/titleScene';
 import { HallScene } from './render/hallScene';
 import { BattleScene } from './render/battleScene';
 import { soundEngine } from './audio/sound';
@@ -43,7 +44,7 @@ async function boot(): Promise<void> {
   stageRoot.addChild(stageClip);
   stageRoot.mask = stageClip;
 
-  let activeMode: 'hall' | 'battle' = 'hall';
+  let activeMode: 'title' | 'hall' | 'battle' = 'title';
 
   const battleScene = new BattleScene(engine, textures, {
     onBackHall: () => switchScene('hall'),
@@ -58,10 +59,15 @@ async function boot(): Promise<void> {
         switchScene('battle');
       }
     },
+    onBackTitle: () => switchScene('title'),
+  });
+  const titleScene = new TitleScene(engine, textures, {
+    onEnterHall: () => switchScene('hall'),
   });
 
+  hallScene.visible = false;
   battleScene.visible = false;
-  stageRoot.addChild(hallScene, battleScene);
+  stageRoot.addChild(titleScene, hallScene, battleScene);
   app.stage.addChild(stageFrame, stageRoot);
 
   const syncViewport = () => {
@@ -81,11 +87,15 @@ async function boot(): Promise<void> {
     });
   };
 
-  function switchScene(mode: 'hall' | 'battle'): void {
+  function switchScene(mode: 'title' | 'hall' | 'battle'): void {
     activeMode = mode;
+    titleScene.visible = mode === 'title';
     hallScene.visible = mode === 'hall';
     battleScene.visible = mode === 'battle';
-    if (mode === 'hall') {
+    if (mode === 'title') {
+      soundEngine.setScene(-1);
+      titleScene.rebuild();
+    } else if (mode === 'hall') {
       soundEngine.setScene(-1);
       hallScene.rebuild();
     } else {
@@ -94,7 +104,7 @@ async function boot(): Promise<void> {
     syncViewport();
   }
 
-  hallScene.rebuild();
+  titleScene.rebuild();
   new ResizeObserver(() => syncViewport()).observe(container);
   window.addEventListener('resize', () => {
     syncViewport();
@@ -107,7 +117,8 @@ async function boot(): Promise<void> {
 
   app.ticker.add((ticker) => {
     const dtSec = ticker.deltaMS / 1000;
-    if (activeMode === 'hall') hallScene.update(dtSec);
+    if (activeMode === 'title') titleScene.update(dtSec);
+    else if (activeMode === 'hall') hallScene.update(dtSec);
     else battleScene.update(dtSec);
   });
 
@@ -124,7 +135,17 @@ async function boot(): Promise<void> {
   }
 
   const qaMode = new URLSearchParams(window.location.search).get('qa');
-  if (qaMode) {
+  if (qaMode === 'title') {
+    switchScene('title');
+  } else if (qaMode === 'title_guide') {
+    switchScene('title');
+    titleScene.openModal('tutorial');
+  } else if (qaMode === 'title_ach') {
+    switchScene('title');
+    titleScene.openModal('achievements');
+  } else if (qaMode === 'hall') {
+    switchScene('hall');
+  } else if (qaMode) {
     switchScene('battle');
     battleScene.applyQaPreview(qaMode);
   }

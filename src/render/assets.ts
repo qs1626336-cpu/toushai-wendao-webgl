@@ -39,9 +39,22 @@ export interface GameTextures {
   relics: Record<number, Texture>;
   scrolls: Record<number, Texture>;
   bagua: BaguaTextures;
+  /** 动态主标题封面 9 层拆件贴图 */
+  title: {
+    bg: Texture;
+    mid: Texture;
+    fg: Texture;
+    mist1: Texture;
+    mist2: Texture;
+    logo: Texture;
+    btnStart: Texture;
+    btnGuide: Texture;
+    btnAch: Texture;
+  };
   /** 原生像素图对象，供 500×150 高精度动态像素战场与封面直绘 */
   rawImages: {
     tao: HTMLImageElement;
+    taoCast: HTMLImageElement;
     demon: HTMLImageElement;
     boat: HTMLImageElement;
     foes: HTMLImageElement[];
@@ -67,6 +80,15 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     ['demon', './assets/demon.png'],
     ['cup', './assets/cup.png'],
     ['boat', './assets/scenes/s0_boat.png'],
+    ['title_bg', './assets/title/bg.jpg'],
+    ['title_mid', './assets/title/mid.png'],
+    ['title_fg', './assets/title/fg.png'],
+    ['title_mist1', './assets/title/mist1.png'],
+    ['title_mist2', './assets/title/mist2.png'],
+    ['title_logo', './assets/title/logo.png'],
+    ['title_btn_start', './assets/title/btn_start.png'],
+    ['title_btn_guide', './assets/title/btn_guide.png'],
+    ['title_btn_ach', './assets/title/btn_ach.png'],
   ];
   for (let i = 0; i < 10; i++) manifest.push([`foe_${i}`, `./assets/foes/f${i}.png`]);
   for (let i = 0; i < 8; i++) manifest.push([`scene_${i}`, `./assets/scenes/s${i}.webp`]);
@@ -91,7 +113,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
   const pixiPromise = Promise.all(
     manifest.map(async ([key, url]) => {
       const tex = await Assets.load<Texture>(url);
-      tex.source.scaleMode = 'nearest';
+      tex.source.scaleMode = key.startsWith('title_') ? 'linear' : 'nearest';
       map[key] = tex;
       bump();
     }),
@@ -103,6 +125,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
 
   const rawPromise = Promise.all([
     loadHtmlImage('./assets/tao.png').then((img) => { bump(); return img; }),
+    loadHtmlImage('./assets/tao_cast.png').then((img) => { bump(); return img; }),
     loadHtmlImage('./assets/demon.png').then((img) => { bump(); return img; }),
     loadHtmlImage('./assets/scenes/s0_boat.png').then((img) => { bump(); return img; }),
     ...Array.from({ length: 10 }, (_, i) => loadHtmlImage(`./assets/foes/f${i}.png`).then((img) => { bump(); return img; })),
@@ -117,10 +140,10 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
   const rawDice: Record<string, HTMLImageElement> = {};
   diceKeys.forEach((k, idx) => {
     dice[k] = map[`dice_${k}`];
-    rawDice[k] = rawAll[21 + idx];
+    rawDice[k] = rawAll[22 + idx];
   });
   const rawLights: Record<number, HTMLImageElement> = {};
-  for (let n = 1; n <= 6; n++) rawLights[n] = rawAll[21 + diceKeys.length + (n - 1)];
+  for (let n = 1; n <= 6; n++) rawLights[n] = rawAll[22 + diceKeys.length + (n - 1)];
   const diceSpin = buildDiceSpinFrames(rawDice, ELEMENTS);
   const { plain: dicePlain, muted: diceMuted } = buildDiceToneVariants(rawDice, ELEMENTS);
   const pipGlow = buildPipGlowTextures(rawLights, ELEMENTS);
@@ -164,12 +187,24 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     relics,
     scrolls,
     bagua,
+    title: {
+      bg: map.title_bg,
+      mid: map.title_mid,
+      fg: map.title_fg,
+      mist1: map.title_mist1,
+      mist2: map.title_mist2,
+      logo: map.title_logo,
+      btnStart: map.title_btn_start,
+      btnGuide: map.title_btn_guide,
+      btnAch: map.title_btn_ach,
+    },
     rawImages: {
       tao: rawAll[0],
-      demon: rawAll[1],
-      boat: rawAll[2],
-      foes: rawAll.slice(3, 13),
-      scenes: rawAll.slice(13, 21),
+      taoCast: rawAll[1],
+      demon: rawAll[2],
+      boat: rawAll[3],
+      foes: rawAll.slice(4, 14),
+      scenes: rawAll.slice(14, 22),
       dice: rawDice,
     },
   };

@@ -463,55 +463,62 @@ export class PixelArenaEngine {
       }
     }
 
+    const castImg = isXuanfu && a > 0.05 ? this.textures.rawImages.taoCast : null;
+    const useTrueCast = Boolean(castImg && castImg.naturalWidth > 0);
     const hz = a || hurt ? 30 : 12;
-    const bk = `${this.characterId}|${floor(t * hz)}|${round(a * 24)}|${round(hurt * 24)}|${tier}`;
+    const bk = `${this.characterId}|${useTrueCast ? 'cast' : 'idle'}|${floor(t * hz)}|${round(a * 24)}|${round(hurt * 24)}|${tier}`;
     if (bk !== this.taoBakeKey) {
       this.taoBakeKey = bk;
-      const w = p[0].width;
-      const h = p[0].height;
-      const breath = round(sin(t * 3.1) * 1.0);
-      const sway = sin(t * 4.1);
-      // 玄符道原地施法：双脚稳立零前移，仅轻微提气抬手；剑修保留前倾
-      const lead = round((isXuanfu ? 0 : a * 5) - hurt * 4);
       const world = this.g;
       this.g = this.rigG;
       this.g.setTransform(1, 0, 0, 1, 0, 0);
       this.g.clearRect(0, 0, 116, 104);
       this.g.imageSmoothingEnabled = false;
       this.g.save();
-      this.g.translate(58 - floor(w / 2), 92 - h);
 
-      const strip = (n: number, from: number, to: number, fn: (j: number) => number) => {
-        for (let j = from; j < to; j++) {
-          this.g.drawImage(p[n], 0, j, w, 1, round(fn(j)), j, w, 1);
+      if (useTrueCast && castImg) {
+        // 真·剑指抬手像素帧（51×72，anchorX=26 对齐 tao.png footCx=23 => dx=58-24=34，脚底与发髻 1:1 严丝合缝）
+        const lift = -round(sin(a * PI) * 1.0) + round(hurt * 2);
+        this.g.drawImage(castImg, 58 - 24 - round(hurt * 4), 92 - castImg.height + lift);
+      } else {
+        const w = p[0].width;
+        const h = p[0].height;
+        const breath = round(sin(t * 3.1) * 1.0);
+        const sway = sin(t * 4.1);
+        const lead = round((isXuanfu ? 0 : a * 5) - hurt * 4);
+        this.g.translate(58 - floor(w / 2), 92 - h);
+
+        const strip = (n: number, from: number, to: number, fn: (j: number) => number) => {
+          for (let j = from; j < to; j++) {
+            this.g.drawImage(p[n], 0, j, w, 1, round(fn(j)), j, w, 1);
+          }
+        };
+        this.g.drawImage(p[4], 0, 0);
+        const join = 62;
+        const lift = breath - round(a * (isXuanfu ? 1.5 : 2)) + round(hurt * 2);
+        const drape = (j: number) => lead * min(1, (join - j) / 25);
+        this.g.drawImage(p[0], 0, 0, w, 41, lead, lift, w, 41);
+        for (let j = 41; j < join; j++) {
+          const y1 = round((lift * (join - j)) / (join - 41));
+          const y2 = round((lift * (join - j - 1)) / (join - 41));
+          if (1 + y2 - y1 > 0) this.g.drawImage(p[0], 0, j, w, 1, round(drape(j)), j + y1, w, 1 + y2 - y1);
         }
-      };
-      this.g.drawImage(p[4], 0, 0);
-      const join = 62;
-      const lift = breath - round(a * (isXuanfu ? 1.5 : 2)) + round(hurt * 2);
-      const drape = (j: number) => lead * min(1, (join - j) / 25);
-      this.g.drawImage(p[0], 0, 0, w, 41, lead, lift, w, 41);
-      for (let j = 41; j < join; j++) {
-        const y1 = round((lift * (join - j)) / (join - 41));
-        const y2 = round((lift * (join - j - 1)) / (join - 41));
-        if (1 + y2 - y1 > 0) this.g.drawImage(p[0], 0, j, w, 1, round(drape(j)), j + y1, w, 1 + y2 - y1);
-      }
-      strip(5, 42, join, (j) => drape(j) + sin(t * 4.8 - j * 0.24) * (1.2 + a * 0.8));
-      this.g.translate(lead, lift);
-      strip(1, 5, 16, (j) => sin(t * 5.4 + j * 0.51) * (j - 6) * (0.17 + a * 0.1) - a * 1.2);
-      strip(2, 18, 41, (j) => sin(t * 3.3 - j * 0.14) * (j - 18) * (0.1 + a * 0.1) - a * (j - 18) * 0.12);
-      strip(3, 30, 41, (j) => sway * (j - 30) * 0.14 - a * (j - 30) * 0.22);
+        strip(5, 42, join, (j) => drape(j) + sin(t * 4.8 - j * 0.24) * (1.2 + a * 0.8));
+        this.g.translate(lead, lift);
+        strip(1, 5, 16, (j) => sin(t * 5.4 + j * 0.51) * (j - 6) * (0.17 + a * 0.1) - a * 1.2);
+        strip(2, 18, 41, (j) => sin(t * 3.3 - j * 0.14) * (j - 18) * (0.1 + a * 0.1) - a * (j - 18) * 0.12);
+        strip(3, 30, 41, (j) => sway * (j - 30) * 0.14 - a * (j - 30) * 0.22);
 
-      // 非玄符道（剑修）保留拔剑动作；玄符道暂保持原画完整身形（等后续接入真像素切帧）
-      if (!isXuanfu && a > 0.05) {
-        this.g.save();
-        this.g.translate(31, 35);
-        this.g.rotate(-1.1 * a);
-        this.line('#844a28', 0, 0, 16, 0, 2);
-        this.line('#ffcf5a', 13, -4, 13, 4, 2);
-        this.line('#3a8e9f', 15, -1, 40, 0, 3);
-        this.line('#fffcd8', 15, -1, 43, -1, 2);
-        this.g.restore();
+        if (!isXuanfu && a > 0.05) {
+          this.g.save();
+          this.g.translate(31, 35);
+          this.g.rotate(-1.1 * a);
+          this.line('#844a28', 0, 0, 16, 0, 2);
+          this.line('#ffcf5a', 13, -4, 13, 4, 2);
+          this.line('#3a8e9f', 15, -1, 40, 0, 3);
+          this.line('#fffcd8', 15, -1, 43, -1, 2);
+          this.g.restore();
+        }
       }
       this.g.restore();
       this.g = world;
@@ -527,16 +534,15 @@ export class PixelArenaEngine {
     }
     this.g.restore();
 
-    // 玄符道前景特效：仅在攻击抬手瞬间于指尖凝现悬浮灵符（待机时不显示悬浮符箓）
+    // 玄符道前景特效：仅在攻击剑指抬手瞬间于指尖正前方凝现发光灵符（精确锚定 tao_cast.png 指尖坐标 x+23, y-60）
     if (isXuanfu) {
       if (a > 0.05) {
-        const raise = clamp01(a * 1.35);
-        const fx = x + 22 + raise * 7;
-        const fy = y - 40 - raise * 9;
-        this.glow(fx, fy, 14 + tier * 1.5, castCol, 0.78 * a);
-        this.sparkle(fx - 4, fy + 2, 4, '#fff8d0');
-        // 指尖悬浮祭出的灵符
-        this.talisman(fx + 5, fy - 1, PI / 2 - raise * 0.35, 0.9, '#ffdf73', '#c82e24', castCol, 6 * a, true, t);
+        const tipX = x + 23;
+        const tipY = y - 60 - round(sin(a * PI) * 1.0);
+        this.glow(tipX + 2, tipY, 13 + tier * 1.5, castCol, 0.85 * a);
+        this.sparkle(tipX + 1, tipY, 3, '#fff9d6');
+        // 指尖前跃出的燃烧祭符
+        this.talisman(tipX + 9, tipY, PI / 2 - 0.18, 0.88, '#ffdf73', '#c82e24', castCol, 6 * a, true, t);
       }
       // 待机与施法前景绕身微光灵尘
       for (let i = 0; i < 4; i++) {
