@@ -123,9 +123,8 @@ npm run dev
 npx tsc --noEmit
 npm run build
 
-# 4. 运行核心单元测试（需先用 esbuild 打包再 node 运行）
-npx esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=dist/_core.test.mjs
-node dist/_core.test.mjs
+# 4. 运行核心单元测试（已内置 esbuild 打包并自动清理临时产物）
+npm test
 
 # 5. 本地预览生产包
 npx vite preview --host 127.0.0.1 --port 4173 --strictPort

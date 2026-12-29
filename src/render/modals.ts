@@ -2321,6 +2321,8 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
   }
 }
 
+type TutorialModalHost = Pick<ModalHost, 'textures' | 'tutorialStep' | 'setTutorialStep' | 'onTutorialDone' | 'rebuild'>;
+
 /** 1:1 复刻 v14.2 4 页图文《新手问道指南》（含真实像素骰、素色点数示例、符箓/法器图标与血条节点） */
 export function renderTutorialOverlay(
   layer: Container,
@@ -2337,10 +2339,10 @@ export function renderTutorialOverlay(
     setTutorialStep: opts.setStep,
     onTutorialDone: opts.onDone,
     rebuild: () => {},
-  } as unknown as ModalHost);
+  });
 }
 
-function buildTutorialModal(layer: Container, host: ModalHost): void {
+function buildTutorialModal(layer: Container, host: TutorialModalHost): void {
   const step = Math.max(0, Math.min(3, host.tutorialStep));
   const mw = 1180;
   const mh = 660;

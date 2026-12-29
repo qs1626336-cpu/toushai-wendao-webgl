@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
-    "test": "node --test tests/core.test.ts"
+    "test": "esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=dist/_core.test.mjs && node dist/_core.test.mjs && rm -f dist/_core.test.mjs"
   },
   "dependencies": {
     "pixi.js": "^8.9.2"

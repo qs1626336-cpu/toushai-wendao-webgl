@@ -102,40 +102,53 @@ async function boot(): Promise<void> {
   const ensureCoreReady = () => {
     if (!corePromise) {
       corePromise = (async () => {
-        const textures = await loadCoreTextures(titleTex, (pct) => {
-          coreLoadPct = pct;
-          if (waitingForCore) {
-            titleScene.setLoadingHint(`灵力凝聚中（${pct}%）`);
-          }
-        });
-        titleScene.setCoreTextures(textures);
-
-        // 错峰分帧构造大厅与战斗场景，保证标题封面动效零掉帧
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        hallScene = new HallScene(engine, textures, {
-          onStartRun: (charId, realm) => {
-            engine.startNewRun(charId, realm);
-            switchScene('battle');
-          },
-          onResumeRun: () => {
-            if (engine.resumeSavedRun()) {
-              switchScene('battle');
+        let nextHall: HallScene | null = null;
+        let nextBattle: BattleScene | null = null;
+        try {
+          const textures = await loadCoreTextures(titleTex, (pct) => {
+            coreLoadPct = pct;
+            if (waitingForCore) {
+              titleScene.setLoadingHint(`灵力凝聚中（${pct}%）`);
             }
-          },
-          onBackTitle: () => switchScene('title'),
-        });
-        hallScene.visible = false;
+          });
+          titleScene.setCoreTextures(textures);
 
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        battleScene = new BattleScene(engine, textures, {
-          onBackHall: () => switchScene('hall'),
-        });
-        battleScene.visible = false;
-        stageRoot.addChild(hallScene, battleScene);
+          // 错峰分帧构造大厅与战斗场景，保证标题封面动效零掉帧
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          nextHall = new HallScene(engine, textures, {
+            onStartRun: (charId, realm) => {
+              engine.startNewRun(charId, realm);
+              switchScene('battle');
+            },
+            onResumeRun: () => {
+              if (engine.resumeSavedRun()) {
+                switchScene('battle');
+              }
+            },
+            onBackTitle: () => switchScene('title'),
+          });
+          nextHall.visible = false;
 
-        // 音频预载排在全部视觉资源之后，绝不与首屏抢带宽
-        soundEngine.prefetch();
-        return { textures, hall: hallScene, battle: battleScene };
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          nextBattle = new BattleScene(engine, textures, {
+            onBackHall: () => switchScene('hall'),
+          });
+          nextBattle.visible = false;
+
+          hallScene = nextHall;
+          battleScene = nextBattle;
+          stageRoot.addChild(hallScene, battleScene);
+
+          // 音频预载排在全部视觉资源之后，绝不与首屏抢带宽
+          soundEngine.prefetch();
+          return { textures, hall: hallScene, battle: battleScene };
+        } catch (err) {
+          nextHall?.destroy({ children: true });
+          nextBattle?.destroy({ children: true });
+          corePromise = null;
+          coreLoadPct = 0;
+          throw err;
+        }
       })();
     }
     return corePromise;
@@ -148,7 +161,14 @@ async function boot(): Promise<void> {
     }
     waitingForCore = true;
     titleScene.setLoadingHint(`灵力凝聚中（${coreLoadPct}%）`);
-    await ensureCoreReady();
+    try {
+      await ensureCoreReady();
+    } catch (err) {
+      console.error('Core preload failed:', err);
+      waitingForCore = false;
+      titleScene.setLoadingHint('资源载入失败，请再点重试', true);
+      return;
+    }
     waitingForCore = false;
     titleScene.setLoadingHint(null);
     action();
@@ -195,7 +215,9 @@ async function boot(): Promise<void> {
     dismissBoot();
     // 首屏渲染稳定 ~120ms 后静默预载后台战斗资源，用户停留在封面时即在后台悄然就绪
     setTimeout(() => {
-      void ensureCoreReady();
+      ensureCoreReady().catch((err) => {
+        console.warn('Background core preload failed (will retry on click):', err);
+      });
     }, 120);
   } else if (qaMode === 'title_guide') {
     await ensureCoreReady();

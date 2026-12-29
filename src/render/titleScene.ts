@@ -1,4 +1,4 @@
-import { Container, type FederatedPointerEvent, Graphics, Sprite, Texture } from 'pixi.js';
+import { Container, type DestroyOptions, type FederatedPointerEvent, Graphics, Sprite, Texture } from 'pixi.js';
 import type { GameEngine } from '../core/engine';
 import { ACHIEVEMENTS } from '../core/achievements';
 import type { GameTextures, TitleTextures } from './assets';
@@ -536,16 +536,20 @@ export class TitleScene extends Container {
     if (this.activeModal === 'tutorial') this.rebuildModal();
   }
 
-  setLoadingHint(text: string | null): void {
+  setLoadingHint(text: string | null, isError = false): void {
     this.loadingPillLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
     if (!text) return;
-    const w = 260;
+    const label = makeText(text, 15, isError ? 0xff9299 : PALETTE.goldBright, { bold: true });
+    const w = Math.max(260, Math.ceil(label.width) + 44);
     const h = 42;
     const x = (STAGE_W - w) * 0.5;
     const y = 648;
     const g = new Graphics();
-    drawStonePanel(g, x, y, w, h, { fill: 0x0c161c, border: PALETTE.goldMid, rivets: false });
-    const label = makeText(text, 15, PALETTE.goldBright, { bold: true });
+    drawStonePanel(g, x, y, w, h, {
+      fill: isError ? 0x2b1218 : 0x0c161c,
+      border: isError ? 0xff5a66 : PALETTE.goldMid,
+      rivets: false,
+    });
     label.anchor.set(0.5);
     label.position.set(x + w * 0.5, y + h * 0.5);
     this.loadingPillLayer.addChild(g, label);
@@ -708,5 +712,13 @@ export class TitleScene extends Container {
       const h = Math.max(2, Math.round(lf.sz * (0.55 + Math.abs(Math.cos(lf.rot)) * 0.45)));
       this.fgFx.rect(Math.round(lf.x), Math.round(lf.y), w, h).fill({ color: lf.col, alpha: 0.82 });
     }
+  }
+
+  override destroy(options?: DestroyOptions): void {
+    if (this.gyroListenerBound && typeof window !== 'undefined') {
+      window.removeEventListener('deviceorientation', this.gyroListenerBound);
+      this.gyroListenerBound = null;
+    }
+    super.destroy(options);
   }
 }
