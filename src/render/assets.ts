@@ -11,6 +11,18 @@ import {
   buildPipGlowTextures,
 } from './pixelArt';
 
+export interface TitleTextures {
+  bg: Texture;
+  mid: Texture;
+  fg: Texture;
+  mist1: Texture;
+  mist2: Texture;
+  logo: Texture;
+  btnStart: Texture;
+  btnGuide: Texture;
+  btnAch: Texture;
+}
+
 export interface GameTextures {
   tao: Texture;
   demon: Texture;
@@ -40,17 +52,7 @@ export interface GameTextures {
   scrolls: Record<number, Texture>;
   bagua: BaguaTextures;
   /** 动态主标题封面 9 层拆件贴图 */
-  title: {
-    bg: Texture;
-    mid: Texture;
-    fg: Texture;
-    mist1: Texture;
-    mist2: Texture;
-    logo: Texture;
-    btnStart: Texture;
-    btnGuide: Texture;
-    btnAch: Texture;
-  };
+  title: TitleTextures;
   /** 原生像素图对象，供 500×150 高精度动态像素战场与封面直绘 */
   rawImages: {
     tao: HTMLImageElement;
@@ -66,13 +68,54 @@ export interface GameTextures {
 function loadHtmlImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve) => {
     const img = new Image();
+    img.decoding = 'async';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(img);
     img.src = url;
   });
 }
 
-export async function loadAllTextures(onProgress?: (pct: number) => void): Promise<GameTextures> {
+function yieldFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/**
+ * 第一阶段极速首屏载入：仅拉取封面 9 层 WebP（总计约 540 KB），让标题封面毫秒级现身
+ */
+export async function loadTitleTextures(onProgress?: (pct: number) => void): Promise<TitleTextures> {
+  TextureSource.defaultOptions.scaleMode = 'nearest';
+  const manifest: Array<[keyof TitleTextures, string]> = [
+    ['bg', './assets/title/bg.webp'],
+    ['mid', './assets/title/mid.webp'],
+    ['fg', './assets/title/fg.webp'],
+    ['mist1', './assets/title/mist1.webp'],
+    ['mist2', './assets/title/mist2.webp'],
+    ['logo', './assets/title/logo.webp'],
+    ['btnStart', './assets/title/btn_start.webp'],
+    ['btnGuide', './assets/title/btn_guide.webp'],
+    ['btnAch', './assets/title/btn_ach.webp'],
+  ];
+  let loaded = 0;
+  const out = {} as TitleTextures;
+  await Promise.all(
+    manifest.map(async ([key, url]) => {
+      const tex = await Assets.load<Texture>(url);
+      tex.source.scaleMode = 'linear';
+      out[key] = tex;
+      loaded++;
+      onProgress?.(Math.min(100, Math.round((loaded / manifest.length) * 100)));
+    }),
+  );
+  return out;
+}
+
+/**
+ * 第二阶段后台静默预载：载入战斗/大厅素材并分帧烘焙程序化贴图，避免阻塞封面 60fps 动画
+ */
+export async function loadCoreTextures(
+  title: TitleTextures,
+  onProgress?: (pct: number) => void,
+): Promise<GameTextures> {
   TextureSource.defaultOptions.scaleMode = 'nearest';
 
   const manifest: Array<[string, string]> = [
@@ -80,15 +123,6 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     ['demon', './assets/demon.png'],
     ['cup', './assets/cup.png'],
     ['boat', './assets/scenes/s0_boat.png'],
-    ['title_bg', './assets/title/bg.jpg'],
-    ['title_mid', './assets/title/mid.png'],
-    ['title_fg', './assets/title/fg.png'],
-    ['title_mist1', './assets/title/mist1.png'],
-    ['title_mist2', './assets/title/mist2.png'],
-    ['title_logo', './assets/title/logo.png'],
-    ['title_btn_start', './assets/title/btn_start.png'],
-    ['title_btn_guide', './assets/title/btn_guide.png'],
-    ['title_btn_ach', './assets/title/btn_ach.png'],
   ];
   for (let i = 0; i < 10; i++) manifest.push([`foe_${i}`, `./assets/foes/f${i}.png`]);
   for (let i = 0; i < 8; i++) manifest.push([`scene_${i}`, `./assets/scenes/s${i}.webp`]);
@@ -102,8 +136,12 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     manifest.push([`ui_${u}`, `./assets/ui/${u}.png`]);
   }
 
+  const diceKeys: string[] = [];
+  for (const el of ELEMENTS) for (let n = 1; n <= 6; n++) diceKeys.push(`${el}-${n}`);
+
   let loaded = 0;
-  const total = manifest.length + 21 + 30 + 6;
+  const bakeSteps = 6;
+  const total = manifest.length + 22 + diceKeys.length + 6 + bakeSteps;
   const bump = () => {
     loaded++;
     onProgress?.(Math.min(100, Math.round((loaded / total) * 100)));
@@ -113,16 +151,13 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
   const pixiPromise = Promise.all(
     manifest.map(async ([key, url]) => {
       const tex = await Assets.load<Texture>(url);
-      tex.source.scaleMode = key.startsWith('title_') ? 'linear' : 'nearest';
+      tex.source.scaleMode = 'nearest';
       map[key] = tex;
       bump();
     }),
   );
 
-  // 同步加载给 500×150 像素战场与 6 帧骰子翻滚贴图用的原生 Image（命中浏览器同 URL 缓存，零重复流量）
-  const diceKeys: string[] = [];
-  for (const el of ELEMENTS) for (let n = 1; n <= 6; n++) diceKeys.push(`${el}-${n}`);
-
+  // 同步加载给 500×150 像素战场与 6 帧骰子翻滚贴图用的原生 Image（命中浏览器同 URL 缓存，异步解码不卡帧）
   const rawPromise = Promise.all([
     loadHtmlImage('./assets/tao.png').then((img) => { bump(); return img; }),
     loadHtmlImage('./assets/tao_cast.png').then((img) => { bump(); return img; }),
@@ -144,21 +179,39 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
   });
   const rawLights: Record<number, HTMLImageElement> = {};
   for (let n = 1; n <= 6; n++) rawLights[n] = rawAll[22 + diceKeys.length + (n - 1)];
+
+  // 分帧错峰烘焙程序化贴图，每批之间交还渲染帧，确保封面丝滑 60fps 绝不卡顿
+  await yieldFrame();
   const diceSpin = buildDiceSpinFrames(rawDice, ELEMENTS);
+  bump();
+
+  await yieldFrame();
   const { plain: dicePlain, muted: diceMuted } = buildDiceToneVariants(rawDice, ELEMENTS);
+  bump();
+
+  await yieldFrame();
   const pipGlow = buildPipGlowTextures(rawLights, ELEMENTS);
+  bump();
+
+  await yieldFrame();
   const { diceInk, diceMosaic, blackFlame } = buildBlackFlameDiceTextures(rawDice, rawLights, ELEMENTS);
+  bump();
+
   const lights: Record<number, Texture> = {};
   for (let n = 1; n <= 6; n++) lights[n] = map[`light_${n}`];
 
+  await yieldFrame();
   const charms: Record<number, Texture> = {};
   for (const ch of CHARMS) charms[ch.id] = buildDetailedIconTexture('seal', ch.id);
   const relics: Record<number, Texture> = {};
   for (let i = 0; i < 6; i++) relics[i] = buildDetailedIconTexture('gem', i);
   const scrolls: Record<number, Texture> = {};
   for (let i = 0; i < 6; i++) scrolls[i] = buildDetailedIconTexture('scroll', i);
+  bump();
 
+  await yieldFrame();
   const bagua = buildBaguaTextures();
+  bump();
 
   return {
     tao: map.tao,
@@ -187,17 +240,7 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
     relics,
     scrolls,
     bagua,
-    title: {
-      bg: map.title_bg,
-      mid: map.title_mid,
-      fg: map.title_fg,
-      mist1: map.title_mist1,
-      mist2: map.title_mist2,
-      logo: map.title_logo,
-      btnStart: map.title_btn_start,
-      btnGuide: map.title_btn_guide,
-      btnAch: map.title_btn_ach,
-    },
+    title,
     rawImages: {
       tao: rawAll[0],
       taoCast: rawAll[1],
@@ -208,6 +251,11 @@ export async function loadAllTextures(onProgress?: (pct: number) => void): Promi
       dice: rawDice,
     },
   };
+}
+
+export async function loadAllTextures(onProgress?: (pct: number) => void): Promise<GameTextures> {
+  const title = await loadTitleTextures((p) => onProgress?.(Math.round(p * 0.3)));
+  return loadCoreTextures(title, (p) => onProgress?.(30 + Math.round(p * 0.7)));
 }
 
 export function dieKey(el: ElementType, n: number): string {

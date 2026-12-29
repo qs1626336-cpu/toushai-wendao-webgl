@@ -1,7 +1,7 @@
 import { Container, type FederatedPointerEvent, Graphics, Sprite, Texture } from 'pixi.js';
 import type { GameEngine } from '../core/engine';
 import { ACHIEVEMENTS } from '../core/achievements';
-import type { GameTextures } from './assets';
+import type { GameTextures, TitleTextures } from './assets';
 import { STAGE_H, STAGE_W } from './layout';
 import { PALETTE, createButton, drawStonePanel, makeText } from './theme';
 import { renderTutorialOverlay } from './modals';
@@ -78,8 +78,10 @@ export class TitleScene extends Container {
   private leaves: MapleLeaf[] = [];
 
   private engine: GameEngine;
-  private textures: GameTextures;
+  private coreTextures: GameTextures | null = null;
   private onEnterHall: () => void;
+  private onOpenTutorial: () => void;
+  private loadingPillLayer = new Container();
 
   private elapsed = 0;
   private targetPx = 0;
@@ -99,15 +101,15 @@ export class TitleScene extends Container {
 
   constructor(
     engine: GameEngine,
-    textures: GameTextures,
-    callbacks: { onEnterHall: () => void },
+    titleTex: TitleTextures,
+    callbacks: { onEnterHall: () => void; onOpenTutorial: () => void },
   ) {
     super();
     this.engine = engine;
-    this.textures = textures;
     this.onEnterHall = callbacks.onEnterHall;
+    this.onOpenTutorial = callbacks.onOpenTutorial;
 
-    this.addChild(this.stageWrap, this.uiLayer, this.modalLayer);
+    this.addChild(this.stageWrap, this.uiLayer, this.loadingPillLayer, this.modalLayer);
 
     // 1.07× 过扫保护，支持更明显的三层景深视差而不露任何黑边
     const OVERSCAN = 1.07;
@@ -121,7 +123,7 @@ export class TitleScene extends Container {
     setupDepthWrap(this.midWrap);
     setupDepthWrap(this.fgWrap);
 
-    const t = textures.title;
+    const t = titleTex;
 
     // 柔和径向辉光贴图（平滑高斯衰减到 0，彻底消除硬边色环/塑料椭圆感）
     const moonGlowTex = this.createRadialGlowTex('rgba(232,248,255,1)', 'rgba(122,196,255,0.42)', 'rgba(64,132,224,0)');
@@ -250,9 +252,7 @@ export class TitleScene extends Container {
     this.addPosterButton(t.btnGuide, 682 + 132 * 0.5, 556 + 73 * 0.5, 0xff7050, () => {
       soundEngine.unlock();
       soundEngine.tick(2, true);
-      this.tutorialStep = 0;
-      this.activeModal = 'tutorial';
-      this.rebuildModal();
+      this.onOpenTutorial();
     });
 
     this.addPosterButton(t.btnAch, 815 + 132 * 0.5, 556 + 73 * 0.5, 0xff7050, () => {
@@ -531,6 +531,26 @@ export class TitleScene extends Container {
     this.uiLayer.addChild(wrap);
   }
 
+  setCoreTextures(textures: GameTextures): void {
+    this.coreTextures = textures;
+    if (this.activeModal === 'tutorial') this.rebuildModal();
+  }
+
+  setLoadingHint(text: string | null): void {
+    this.loadingPillLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    if (!text) return;
+    const w = 260;
+    const h = 42;
+    const x = (STAGE_W - w) * 0.5;
+    const y = 648;
+    const g = new Graphics();
+    drawStonePanel(g, x, y, w, h, { fill: 0x0c161c, border: PALETTE.goldMid, rivets: false });
+    const label = makeText(text, 15, PALETTE.goldBright, { bold: true });
+    label.anchor.set(0.5);
+    label.position.set(x + w * 0.5, y + h * 0.5);
+    this.loadingPillLayer.addChild(g, label);
+  }
+
   openModal(kind: null | 'tutorial' | 'achievements'): void {
     this.activeModal = kind;
     if (kind === 'tutorial') this.tutorialStep = 0;
@@ -555,8 +575,9 @@ export class TitleScene extends Container {
     this.modalLayer.addChild(mask);
 
     if (this.activeModal === 'tutorial') {
+      if (!this.coreTextures) return;
       renderTutorialOverlay(this.modalLayer, {
-        textures: this.textures,
+        textures: this.coreTextures,
         step: this.tutorialStep,
         setStep: (s) => {
           this.tutorialStep = s;

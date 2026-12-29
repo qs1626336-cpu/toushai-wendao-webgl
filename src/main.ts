@@ -1,6 +1,6 @@
 import { Application, Container, Graphics } from 'pixi.js';
 import { GameEngine } from './core/engine';
-import { loadAllTextures } from './render/assets';
+import { type GameTextures, loadCoreTextures, loadTitleTextures } from './render/assets';
 import { STAGE_H, STAGE_W, computeStageViewport } from './render/layout';
 import { TitleScene } from './render/titleScene';
 import { HallScene } from './render/hallScene';
@@ -29,11 +29,11 @@ async function boot(): Promise<void> {
   const engine = new GameEngine();
   soundEngine.setFlags(engine.profile.settings.musicOn, engine.profile.settings.soundOn);
 
-  const textures = await loadAllTextures((pct) => {
-    if (progEl) progEl.textContent = `正在载入 WebGL 像素引擎与素材（${pct}%）`;
+  // 第一阶段极速首屏：仅拉取 9 张封面 WebP（~540 KB），让玩家秒进动态封面
+  const titleTex = await loadTitleTextures((pct) => {
+    if (progEl) progEl.textContent = `正在开启山门（${pct}%）`;
   });
 
-  soundEngine.prefetch();
   window.addEventListener('pointerdown', () => soundEngine.unlock(), { passive: true });
   window.addEventListener('keydown', () => soundEngine.unlock());
 
@@ -45,29 +45,23 @@ async function boot(): Promise<void> {
   stageRoot.mask = stageClip;
 
   let activeMode: 'title' | 'hall' | 'battle' = 'title';
+  let hallScene: HallScene | null = null;
+  let battleScene: BattleScene | null = null;
+  let coreLoadPct = 0;
+  let waitingForCore = false;
 
-  const battleScene = new BattleScene(engine, textures, {
-    onBackHall: () => switchScene('hall'),
-  });
-  const hallScene = new HallScene(engine, textures, {
-    onStartRun: (charId, realm) => {
-      engine.startNewRun(charId, realm);
-      switchScene('battle');
+  const titleScene = new TitleScene(engine, titleTex, {
+    onEnterHall: () => {
+      void runWithCore(() => switchScene('hall'));
     },
-    onResumeRun: () => {
-      if (engine.resumeSavedRun()) {
-        switchScene('battle');
-      }
+    onOpenTutorial: () => {
+      void runWithCore(() => {
+        titleScene.openModal('tutorial');
+      });
     },
-    onBackTitle: () => switchScene('title'),
-  });
-  const titleScene = new TitleScene(engine, textures, {
-    onEnterHall: () => switchScene('hall'),
   });
 
-  hallScene.visible = false;
-  battleScene.visible = false;
-  stageRoot.addChild(titleScene, hallScene, battleScene);
+  stageRoot.addChild(titleScene);
   app.stage.addChild(stageFrame, stageRoot);
 
   const syncViewport = () => {
@@ -90,18 +84,74 @@ async function boot(): Promise<void> {
   function switchScene(mode: 'title' | 'hall' | 'battle'): void {
     activeMode = mode;
     titleScene.visible = mode === 'title';
-    hallScene.visible = mode === 'hall';
-    battleScene.visible = mode === 'battle';
+    if (hallScene) hallScene.visible = mode === 'hall';
+    if (battleScene) battleScene.visible = mode === 'battle';
     if (mode === 'title') {
       soundEngine.setScene(-1);
       titleScene.rebuild();
-    } else if (mode === 'hall') {
+    } else if (mode === 'hall' && hallScene) {
       soundEngine.setScene(-1);
       hallScene.rebuild();
-    } else {
+    } else if (mode === 'battle' && battleScene) {
       battleScene.enter();
     }
     syncViewport();
+  }
+
+  let corePromise: Promise<{ textures: GameTextures; hall: HallScene; battle: BattleScene }> | null = null;
+  const ensureCoreReady = () => {
+    if (!corePromise) {
+      corePromise = (async () => {
+        const textures = await loadCoreTextures(titleTex, (pct) => {
+          coreLoadPct = pct;
+          if (waitingForCore) {
+            titleScene.setLoadingHint(`灵力凝聚中（${pct}%）`);
+          }
+        });
+        titleScene.setCoreTextures(textures);
+
+        // 错峰分帧构造大厅与战斗场景，保证标题封面动效零掉帧
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        hallScene = new HallScene(engine, textures, {
+          onStartRun: (charId, realm) => {
+            engine.startNewRun(charId, realm);
+            switchScene('battle');
+          },
+          onResumeRun: () => {
+            if (engine.resumeSavedRun()) {
+              switchScene('battle');
+            }
+          },
+          onBackTitle: () => switchScene('title'),
+        });
+        hallScene.visible = false;
+
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        battleScene = new BattleScene(engine, textures, {
+          onBackHall: () => switchScene('hall'),
+        });
+        battleScene.visible = false;
+        stageRoot.addChild(hallScene, battleScene);
+
+        // 音频预载排在全部视觉资源之后，绝不与首屏抢带宽
+        soundEngine.prefetch();
+        return { textures, hall: hallScene, battle: battleScene };
+      })();
+    }
+    return corePromise;
+  };
+
+  async function runWithCore(action: () => void): Promise<void> {
+    if (hallScene && battleScene) {
+      action();
+      return;
+    }
+    waitingForCore = true;
+    titleScene.setLoadingHint(`灵力凝聚中（${coreLoadPct}%）`);
+    await ensureCoreReady();
+    waitingForCore = false;
+    titleScene.setLoadingHint(null);
+    action();
   }
 
   titleScene.rebuild();
@@ -118,36 +168,49 @@ async function boot(): Promise<void> {
   app.ticker.add((ticker) => {
     const dtSec = ticker.deltaMS / 1000;
     if (activeMode === 'title') titleScene.update(dtSec);
-    else if (activeMode === 'hall') hallScene.update(dtSec);
-    else battleScene.update(dtSec);
+    else if (activeMode === 'hall' && hallScene) hallScene.update(dtSec);
+    else if (activeMode === 'battle' && battleScene) battleScene.update(dtSec);
   });
 
   (window as unknown as { ToushaiWebGL?: unknown }).ToushaiWebGL = {
     engine,
     rendererType: app.renderer.name,
-    switchScene,
+    switchScene: (mode: 'title' | 'hall' | 'battle') => {
+      if (mode === 'title') switchScene('title');
+      else void runWithCore(() => switchScene(mode));
+    },
     getViewport: () => computeStageViewport(app.screen.width, app.screen.height, platform.getSafeArea()),
   };
 
-  if (bootEl) {
-    bootEl.classList.add('fade');
-    setTimeout(() => bootEl.remove(), 260);
-  }
+  const dismissBoot = () => {
+    if (bootEl) {
+      bootEl.classList.add('fade');
+      setTimeout(() => bootEl.remove(), 260);
+    }
+  };
 
   const qaMode = new URLSearchParams(window.location.search).get('qa');
-  if (qaMode === 'title') {
-    switchScene('title');
+  if (!qaMode || qaMode === 'title' || qaMode === 'title_ach') {
+    if (qaMode === 'title_ach') titleScene.openModal('achievements');
+    dismissBoot();
+    // 首屏渲染稳定 ~120ms 后静默预载后台战斗资源，用户停留在封面时即在后台悄然就绪
+    setTimeout(() => {
+      void ensureCoreReady();
+    }, 120);
   } else if (qaMode === 'title_guide') {
+    await ensureCoreReady();
     switchScene('title');
     titleScene.openModal('tutorial');
-  } else if (qaMode === 'title_ach') {
-    switchScene('title');
-    titleScene.openModal('achievements');
+    dismissBoot();
   } else if (qaMode === 'hall') {
+    await ensureCoreReady();
     switchScene('hall');
-  } else if (qaMode) {
+    dismissBoot();
+  } else {
+    await ensureCoreReady();
     switchScene('battle');
-    battleScene.applyQaPreview(qaMode);
+    battleScene!.applyQaPreview(qaMode);
+    dismissBoot();
   }
 }
 
