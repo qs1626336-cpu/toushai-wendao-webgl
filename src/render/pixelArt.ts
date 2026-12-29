@@ -1156,3 +1156,213 @@ export function buildDetailedIconTexture(kind: 'seal' | 'gem' | 'scroll', id: nu
   tex.source.scaleMode = 'nearest';
   return tex;
 }
+
+const chainOverlayCache = new Map<string, Texture>();
+
+/**
+ * 精绘 2× 像素风「玄铁镇魔锁链」透明覆层（供大厅未启封角色签使用）：
+ * - 四角锻铁铆钉锚环 + 两条带真实重力垂弧的交叉重铁链
+ * - 逐像素交替绘制「中空横环」与「穿孔竖扣环」，带黑铁勾边、顶面高光、暗部阴影与投影立体感
+ * - 交点略微下沉（y ≈ 64%），自然让出上方 V 形豁口供角色名清晰展示，交点处锻铁锁环承托封印铜锁
+ */
+export function createForgedChainTexture(displayW: number, displayH: number): Texture {
+  const gw = max(40, round(displayW / 2));
+  const gh = max(24, round(displayH / 2));
+  const key = `${gw}x${gh}`;
+  const cached = chainOverlayCache.get(key);
+  if (cached) return cached;
+
+  const can = document.createElement('canvas');
+  can.width = gw;
+  can.height = gh;
+  const ctx = can.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+
+  const px = (x: number, y: number, col: string) => {
+    const ix = round(x);
+    const iy = round(y);
+    if (ix >= 0 && iy >= 0 && ix < gw && iy < gh) {
+      ctx.fillStyle = col;
+      ctx.fillRect(ix, iy, 1, 1);
+    }
+  };
+
+  // 四角锻铁铆钉扣环
+  const drawAnchorShackle = (cx: number, cy: number) => {
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 11) continue;
+        if (d2 >= 7) px(cx + dx, cy + dy, '#05090e');
+        else if (d2 <= 1) px(cx + dx, cy + dy, '#151f26');
+        else if (dx + dy <= -1) px(cx + dx, cy + dy, '#a8beca');
+        else if (dx + dy <= 1) px(cx + dx, cy + dy, '#5a6e7a');
+        else px(cx + dx, cy + dy, '#25313a');
+      }
+    }
+    px(cx - 1, cy - 1, '#dce9f0');
+  };
+
+  // 单节中空横铁环（真实中空穿孔 + 金属顶面高光 + 黑铁外轮廓）
+  const drawWideLink = (cx: number, cy: number, ang: number, shadowOnly: boolean, weathered: boolean) => {
+    const ca = cos(ang);
+    const sa = sin(ang);
+    const rxOut = 4.6;
+    const ryOut = 2.75;
+    const rxIn = 2.35;
+    const ryIn = 0.85;
+    for (let ly = -4; ly <= 4; ly++) {
+      for (let lx = -6; lx <= 6; lx++) {
+        const u = lx * ca + ly * sa;
+        const v = -lx * sa + ly * ca;
+        // 跑道形（stadium）距离场，让铁环像真实锻打长圆链环而非圆点
+        const ax = max(0, abs(u) - 2.0);
+        const dOut = Math.hypot(ax / (rxOut - 2.0), v / ryOut);
+        if (dOut > 1.28) continue;
+        const axIn = max(0, abs(u) - 1.55);
+        const dIn = Math.hypot(axIn / max(0.5, rxIn - 1.55), v / ryIn);
+        if (dIn < 0.92) continue; // 真实镂空环眼！
+
+        const gx = round(cx + lx);
+        const gy = round(cy + ly);
+        if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) continue;
+
+        if (shadowOnly) {
+          ctx.fillStyle = 'rgba(3, 6, 10, 0.62)';
+          ctx.fillRect(gx + 1, gy + 2, 1, 1);
+          continue;
+        }
+        if (dOut > 0.96 || dIn < 1.18) {
+          px(gx, gy, '#060a0f');
+        } else if (v < -0.95 && u < 1.5) {
+          px(gx, gy, '#cfe0e8');
+        } else if (v < 0.05) {
+          px(gx, gy, weathered && abs(u) < 1.6 ? '#7d745f' : '#7b919e');
+        } else if (v < 1.25) {
+          px(gx, gy, '#465863');
+        } else {
+          px(gx, gy, '#212d35');
+        }
+      }
+    }
+  };
+
+  // 单节侧立穿扣环（垂直咬合于前后两个横环的环眼之间，形成真 3D 环环相扣！）
+  const drawEdgeLink = (cx: number, cy: number, ang: number, shadowOnly: boolean) => {
+    const ca = cos(ang);
+    const sa = sin(ang);
+    for (let ly = -3; ly <= 3; ly++) {
+      for (let lx = -5; lx <= 5; lx++) {
+        const u = lx * ca + ly * sa;
+        const v = -lx * sa + ly * ca;
+        if (abs(u) > 4.2 || abs(v) > 1.85) continue;
+        // 去掉四角成圆头锻铁条
+        if (abs(u) > 3.3 && abs(v) > 1.1) continue;
+
+        const gx = round(cx + lx);
+        const gy = round(cy + ly);
+        if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) continue;
+
+        if (shadowOnly) {
+          ctx.fillStyle = 'rgba(3, 6, 10, 0.58)';
+          ctx.fillRect(gx + 1, gy + 2, 1, 1);
+          continue;
+        }
+        if (abs(u) > 3.25 || abs(v) > 1.15) {
+          px(gx, gy, '#05090e');
+        } else if (v < -0.15) {
+          px(gx, gy, abs(u) < 1.8 ? '#e2eef4' : '#9eb5c2');
+        } else if (v < 0.65) {
+          px(gx, gy, '#5e7480');
+        } else {
+          px(gx, gy, '#25323b');
+        }
+      }
+    }
+  };
+
+  // 采样二次贝塞尔垂弧锁链上的环位与切线角
+  const sampleChain = (
+    p0: [number, number],
+    p1: [number, number],
+    p2: [number, number],
+  ): Array<{ x: number; y: number; ang: number; idx: number }> => {
+    const dense: Array<{ x: number; y: number; s: number }> = [];
+    let acc = 0;
+    const steps = 80;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const omt = 1 - t;
+      const x = omt * omt * p0[0] + 2 * omt * t * p1[0] + t * t * p2[0];
+      const y = omt * omt * p0[1] + 2 * omt * t * p1[1] + t * t * p2[1];
+      if (i > 0) acc += Math.hypot(x - dense[i - 1].x, y - dense[i - 1].y);
+      dense.push({ x, y, s: acc });
+    }
+    const totalLen = acc;
+    const pitch = 5.4; // 每 5.4px 交替一节横环/竖环，环眼精准咬合！
+    const count = max(6, round(totalLen / pitch));
+    const res: Array<{ x: number; y: number; ang: number; idx: number }> = [];
+    for (let k = 1; k < count; k++) {
+      const targetS = (k / count) * totalLen;
+      let j = 1;
+      while (j < dense.length - 1 && dense[j].s < targetS) j++;
+      const a = dense[j - 1];
+      const b = dense[j];
+      const f = b.s > a.s ? (targetS - a.s) / (b.s - a.s) : 0;
+      const x = a.x + (b.x - a.x) * f;
+      const y = a.y + (b.y - a.y) * f;
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      res.push({ x, y, ang, idx: k });
+    }
+    return res;
+  };
+
+  // 两条带重力垂弧的重玄铁链，在中心偏下 (gw/2, gh*0.64) 交汇锁死，自然托出上方角色名豁口
+  const crossX = gw * 0.5;
+  const crossY = round(gh * 0.64);
+  const strands: Array<Array<{ x: number; y: number; ang: number; idx: number }>> = [
+    sampleChain([6, 6], [crossX, crossY + 4], [gw - 7, gh - 7]),
+    sampleChain([gw - 7, 6], [crossX, crossY + 4], [6, gh - 7]),
+  ];
+
+  // 1. 先绘制所有链条的投影层
+  for (const st of strands) {
+    for (const lk of st) {
+      if (lk.idx % 2 === 1) drawWideLink(lk.x, lk.y, lk.ang, true, false);
+      else drawEdgeLink(lk.x, lk.y, lk.ang, true);
+    }
+  }
+
+  // 2. 绘制四角锻铁铆钉锚环
+  drawAnchorShackle(6, 6);
+  drawAnchorShackle(gw - 7, 6);
+  drawAnchorShackle(6, gh - 7);
+  drawAnchorShackle(gw - 7, gh - 7);
+
+  // 3. 逐链分层绘制：先中空横环、再叠穿孔竖扣环，真实呈现玄铁环环相扣！
+  for (const st of strands) {
+    for (const lk of st) {
+      if (lk.idx % 2 === 1) drawWideLink(lk.x, lk.y, lk.ang, false, lk.idx % 5 === 0);
+    }
+    for (const lk of st) {
+      if (lk.idx % 2 === 0) drawEdgeLink(lk.x, lk.y, lk.ang, false);
+    }
+  }
+
+  // 4. 锁链交汇处中心玄铁合锁环（承托金色封印铜锁）
+  for (let dy = -6; dy <= 6; dy++) {
+    for (let dx = -6; dx <= 6; dx++) {
+      const d = Math.hypot(dx, dy);
+      if (d > 6.2 || d < 2.2) continue;
+      if (d > 5.1 || d < 3.0) px(crossX + dx, crossY + dy, '#05090e');
+      else if (dx + dy < -1) px(crossX + dx, crossY + dy, '#c7d9e3');
+      else if (dx + dy < 2) px(crossX + dx, crossY + dy, '#5c727e');
+      else px(crossX + dx, crossY + dy, '#243038');
+    }
+  }
+
+  const tex = Texture.from(can);
+  tex.source.scaleMode = 'nearest';
+  chainOverlayCache.set(key, tex);
+  return tex;
+}

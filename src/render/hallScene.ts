@@ -6,10 +6,15 @@ import { ACHIEVEMENTS } from '../core/achievements';
 import { isCharacterRealmUnlocked, saveProfile } from '../core/save';
 import type { CharacterId, RealmTier } from '../core/types';
 import type { GameTextures } from './assets';
-import { ELEMENTS } from '../core/rules';
+import { ELEMENTS, SCENES } from '../core/rules';
 import { STAGE_H, STAGE_W } from './layout';
 import { PALETTE, createButton, drawStonePanel, makeText } from './theme';
+import { RealmHeroHDRenderer } from './realmHeroRenderer';
+import { createForgedChainTexture } from './pixelArt';
 import { soundEngine } from '../audio/sound';
+
+/** 选角大厅四个试炼境界对应的实景夜战秘境（直接引用核心 SCENES 名称，杜绝偏差） */
+const REALM_HALL_SCENE_IDS: readonly number[] = [0, 2, 5, 6]; // 忘川渡口 / 悬棺绝壁 / 倒悬天宫 / 星陨剑墟
 
 /**
  * 1620 × 818 约束比例玄铁石刻选角大厅：
@@ -21,6 +26,7 @@ export class HallScene extends Container {
   private uiLayer = new Container();
   private modalLayer = new Container();
   private bgSprite: Sprite;
+  private heroRenderer: RealmHeroHDRenderer;
   private floatDice: Sprite[] = [];
   private coverEmbers: Array<{ x: number; y: number; sp: number; phase: number; col: number; sz: number }> = [];
   private coverFxGfx = new Graphics();
@@ -48,6 +54,7 @@ export class HallScene extends Container {
     this.onStartRun = callbacks.onStartRun;
     this.onResumeRun = callbacks.onResumeRun;
     this.onBackTitle = callbacks.onBackTitle;
+    this.heroRenderer = new RealmHeroHDRenderer(textures);
 
     this.addChild(this.bgLayer, this.uiLayer, this.modalLayer);
 
@@ -90,8 +97,15 @@ export class HallScene extends Container {
     });
   }
 
+  setSelectedRealm(realm: RealmTier): void {
+    this.selectedRealm = realm;
+    this.rebuild();
+  }
+
   update(dtSec: number): void {
     this.elapsed += dtSec;
+    const sceneId = REALM_HALL_SCENE_IDS[this.selectedRealm] ?? 0;
+    this.heroRenderer.renderHallShowcase('xuanfu', this.selectedRealm, this.elapsed, sceneId);
     this.floatDice.forEach((sp, i) => {
       sp.y = 104 + Math.sin(this.elapsed * 2.1 + i * 1.15) * 10;
     });
@@ -187,11 +201,12 @@ export class HallScene extends Container {
       PALETTE.goldMid,
     );
 
-    // 上排：五脉角色栏（玄符道为主角高亮，其余四脉优雅封存占位）
-    const charY = 120;
-    const charH = 228;
+    // 上排：极简五脉名称签（不再重复摆静止小人；未启封四脉压精绘像素玄铁锁链 + 铜锁，让画面更通透！）
+    const charY = 114;
+    const charH = 88;
     const gap = 16;
     const cardW = (innerW - gap * 4) / 5;
+    const chainTex = createForgedChainTexture(cardW, charH);
 
     CHARACTER_ORDER.forEach((cid, idx) => {
       const ch = CHARACTERS[cid];
@@ -203,71 +218,54 @@ export class HallScene extends Container {
 
       const g = new Graphics();
       drawStonePanel(g, 0, 0, cardW, charH, {
-        fill: isReady ? 0x1a262e : 0x11191f,
-        border: isReady ? PALETTE.goldMid : 0x3b4b54,
-        alpha: isReady ? 0.98 : 0.84,
+        fill: isReady ? 0x1c2a33 : 0x10171d,
+        border: isReady ? PALETTE.goldMid : 0x34434c,
+        alpha: isReady ? 0.98 : 0.88,
+        rivets: isReady,
       });
       if (isReady) {
         g.rect(4, 4, cardW - 8, 4).fill({ color: PALETTE.goldMid });
+        g.rect(cardW * 0.5 - 32, charH - 5, 64, 3).fill({ color: PALETTE.goldBright });
       }
       card.addChild(g);
 
-      const nameTxt = makeText(ch.name, 24, isReady ? PALETTE.goldBright : 0x7b8d94, { bold: true });
-      nameTxt.position.set(16, 16);
-      card.addChild(nameTxt);
-
-      const badgeStr = isReady
-        ? (cleared >= 3 ? '★ 已成神' : cleared >= 0 ? `已通${DIFFICULTIES[cleared].name}` : '当前出战')
-        : '敬请期待';
-      const badge = makeText(badgeStr, 14, isReady ? PALETTE.jade : 0x6f8088, { bold: true });
-      badge.anchor.set(1, 0);
-      badge.position.set(cardW - 16, 22);
-      card.addChild(badge);
-
       if (isReady) {
-        const aura = new Graphics();
-        aura.circle(cardW * 0.5, 118, 48).fill({ color: 0x4fd9a8, alpha: 0.14 });
-        aura.circle(cardW * 0.5, 118, 48).stroke({ color: PALETTE.goldMid, width: 1.5, alpha: 0.7 });
-        card.addChild(aura);
+        const nameTxt = makeText(ch.name, 26, PALETTE.goldBright, { bold: true, stroke: 0x0a1015 });
+        nameTxt.anchor.set(0.5);
+        nameTxt.position.set(cardW * 0.5, 34);
 
-        const hero = new Sprite(this.textures.tao);
-        hero.anchor.set(0.5);
-        hero.scale.set(1.25);
-        hero.position.set(cardW * 0.5, 118);
-        card.addChild(hero);
-
-        const desc = makeText('山门正统 · 翻骰触发牌型多得购买点', 13, PALETTE.textCream, {
-          align: 'center',
-          wordWrapWidth: cardW - 24,
-        });
-        desc.anchor.set(0.5, 0);
-        desc.position.set(cardW * 0.5, 178);
-        card.addChild(desc);
+        const badgeStr = cleared >= 3 ? '★ 渡劫成神' : cleared >= 0 ? `已通${DIFFICULTIES[cleared].name}` : '当前选中';
+        const badge = makeText(badgeStr, 13.5, PALETTE.jade, { bold: true });
+        badge.anchor.set(0.5);
+        badge.position.set(cardW * 0.5, 66);
+        card.addChild(nameTxt, badge);
       } else {
-        // 封存符印占位（不干扰主视觉，同时保留五脉完整构图）
+        // 精绘 2× 像素风玄铁镇魔锁链（四角铆钉 + 重力垂弧 + 3D 中空环扣），上方 V 口自然露出角色名！
+        const chainSp = new Sprite(chainTex);
+        chainSp.width = cardW;
+        chainSp.height = charH;
+        card.addChild(chainSp);
+
+        const nameTxt = makeText(ch.name, 22, 0x99aeb8, { bold: true, stroke: 0x060b10 });
+        nameTxt.anchor.set(0.5);
+        nameTxt.position.set(cardW * 0.5, 25);
+        card.addChild(nameTxt);
+
+        // 锁链交汇中心合锁环上直接挂原版金色封印铜锁
         const lockSp = new Sprite(this.textures.bagua.lock);
         lockSp.anchor.set(0.5);
-        lockSp.scale.set(1.4);
-        lockSp.alpha = 0.55;
-        lockSp.position.set(cardW * 0.5, 112);
+        lockSp.scale.set(1.08);
+        lockSp.position.set(cardW * 0.5, Math.round(charH * 0.64) + 1);
         card.addChild(lockSp);
-
-        const waitTxt = makeText(`${ch.styleTag}\n后续版本启封`, 13, 0x6f828b, {
-          align: 'center',
-          wordWrapWidth: cardW - 24,
-        });
-        waitTxt.anchor.set(0.5, 0);
-        waitTxt.position.set(cardW * 0.5, 158);
-        card.addChild(waitTxt);
       }
 
       this.uiLayer.addChild(card);
     });
 
-    // 下半区：左 4 境界难度选择（690px），右 玄符道详情与出发（826px）
-    const lowerY = 368;
-    const lowerH = 414;
-    const leftW = 690;
+    // 下半区（大空间留白呼吸排版）：左 4 境界试炼选择（676px），右 当前角色实景动态立绘与觉醒技（840px）
+    const lowerY = 226;
+    const lowerH = 556;
+    const leftW = 676;
     const rightX = padX + leftW + gap;
     const rightW = innerW - leftW - gap;
 
@@ -275,41 +273,47 @@ export class HallScene extends Container {
     drawStonePanel(lPanel, padX, lowerY, leftW, lowerH, { fill: PALETTE.ironPanel });
     this.uiLayer.addChild(lPanel);
 
-    const lHead = makeText('选择玄符道试炼境界（炼气 → 筑基 → 元婴 → 化神）', 18, PALETTE.goldBright, { bold: true });
-    lHead.position.set(padX + 18, lowerY + 14);
-    this.uiLayer.addChild(lHead);
+    const lHead = makeText('选择试炼境界', 20, PALETTE.goldBright, { bold: true });
+    lHead.position.set(padX + 24, lowerY + 20);
+    const lSub = makeText('炼气 → 筑基 → 元婴 → 化神', 14.5, PALETTE.textMuted);
+    lSub.anchor.set(1, 0);
+    lSub.position.set(padX + leftW - 24, lowerY + 24);
+    this.uiLayer.addChild(lHead, lSub);
 
     DIFFICULTIES.forEach((d, idx) => {
       const tier = idx as RealmTier;
       const unlocked = isCharacterRealmUnlocked(prof, 'xuanfu', tier);
       const cleared = (prof.clearedRealms.xuanfu ?? -1) >= tier;
       const active = this.selectedRealm === tier;
-      const ry = lowerY + 52 + idx * 88;
-      const rh = 78;
+      const rh = 104;
+      const ry = lowerY + 64 + idx * (rh + 16);
 
       const row = new Container();
-      row.position.set(padX + 16, ry);
+      row.position.set(padX + 20, ry);
       const rg = new Graphics();
-      drawStonePanel(rg, 0, 0, leftW - 32, rh, {
+      drawStonePanel(rg, 0, 0, leftW - 40, rh, {
         fill: active ? 0x20313a : 0x151f26,
         border: active ? PALETTE.goldMid : (unlocked ? PALETTE.ironEdge : 0x35434b),
         rivets: false,
       });
+      if (active) {
+        rg.rect(3, 12, 4, rh - 24).fill({ color: PALETTE.goldBright });
+      }
       row.addChild(rg);
 
-      const rn = makeText(`${d.name}  ·  ${d.badge}`, 18, unlocked ? PALETTE.textCream : 0x768790, { bold: true });
-      rn.position.set(14, 10);
+      const rn = makeText(`${d.name}  ·  ${d.badge}`, 20, unlocked ? PALETTE.textCream : 0x768790, { bold: true });
+      rn.position.set(20, 16);
       const rSt = makeText(
         cleared ? '已破境 ✓' : unlocked ? '可出战' : '通关前境解锁',
-        14,
+        14.5,
         cleared ? PALETTE.jade : unlocked ? PALETTE.goldBright : 0x70828a,
         { bold: true },
       );
       rSt.anchor.set(1, 0);
-      rSt.position.set(leftW - 46, 12);
+      rSt.position.set(leftW - 60, 19);
 
-      const rd = makeText(d.desc, 13.5, PALETTE.textMuted, { wordWrapWidth: leftW - 60 });
-      rd.position.set(14, 38);
+      const rd = makeText(d.desc, 14.5, PALETTE.textMuted, { wordWrapWidth: leftW - 80 });
+      rd.position.set(20, 50);
       row.addChild(rn, rSt, rd);
 
       row.eventMode = 'static';
@@ -323,7 +327,7 @@ export class HallScene extends Container {
       this.uiLayer.addChild(row);
     });
 
-    // 右侧：玄符道当前境界展示 + 开始/续玩操作
+    // 右侧：玄符道当前境界实时动态实景展示 + 宽松排版技能说明 + 出发操作
     const curChar = CHARACTERS.xuanfu;
     const curEvo = curChar.evolutions[this.selectedRealm];
     const curDiff = DIFFICULTIES[this.selectedRealm];
@@ -333,65 +337,83 @@ export class HallScene extends Container {
     drawStonePanel(rPanel, rightX, lowerY, rightW, lowerH, { fill: PALETTE.ironPanel, border: PALETTE.goldMid });
     this.uiLayer.addChild(rPanel);
 
-    // 左侧大立绘展示框
-    const portX = rightX + 24;
-    const portY = lowerY + 24;
-    const portW = 190;
-    const portH = 266;
+    // 左侧大尺幅实景动态立绘展示窗（380×396，匹配 608×634 超清比例）
+    const sceneId = REALM_HALL_SCENE_IDS[this.selectedRealm] ?? 0;
+    const sceneLabel = SCENES[sceneId] ?? SCENES[0];
+    this.heroRenderer.renderHallShowcase('xuanfu', this.selectedRealm, this.elapsed, sceneId, true);
+
+    const portX = rightX + 26;
+    const portY = lowerY + 28;
+    const portW = 380;
+    const portH = 396;
+
+    const showcaseSp = new Sprite(this.heroRenderer.hallTexture);
+    showcaseSp.position.set(portX + 3, portY + 3);
+    showcaseSp.width = portW - 6;
+    showcaseSp.height = portH - 6;
+    this.uiLayer.addChild(showcaseSp);
+
+    // 实景窗精致玄铁镶金外框 + 左上秘境名微标 + 右上境界称号
     const pg = new Graphics();
-    drawStonePanel(pg, portX, portY, portW, portH, { fill: 0x0f171d, border: PALETTE.ironEdge, rivets: false });
-    pg.circle(portX + portW * 0.5, portY + portH * 0.48, 66).fill({ color: curEvo.auraHex, alpha: 0.14 + this.selectedRealm * 0.05 });
-    pg.circle(portX + portW * 0.5, portY + portH * 0.48, 66).stroke({ color: curEvo.accentHex, width: 2, alpha: 0.65 });
+    pg.rect(portX, portY, portW, portH).stroke({ color: curEvo.accentHex, width: 2.2, alpha: 0.85 });
+    pg.rect(portX + 3, portY + 3, portW - 6, portH - 6).stroke({ color: 0x091118, width: 2 });
     this.uiLayer.addChild(pg);
 
-    const heroBig = new Sprite(this.textures.tao);
-    heroBig.anchor.set(0.5);
-    heroBig.scale.set(2.15);
-    heroBig.position.set(portX + portW * 0.5, portY + portH * 0.48);
-    this.uiLayer.addChild(heroBig);
+    const scTag = makeText(sceneLabel, 13, 0xd8ebe5, { bold: true });
+    const scTagW = Math.round(scTag.width + 18);
+    const scTagBg = new Graphics();
+    scTagBg.rect(portX + 12, portY + 12, scTagW, 26).fill({ color: 0x09121a, alpha: 0.78 });
+    scTagBg.rect(portX + 12, portY + 12, scTagW, 26).stroke({ color: curEvo.accentHex, width: 1, alpha: 0.6 });
+    scTag.anchor.set(0.5);
+    scTag.position.set(portX + 12 + scTagW * 0.5, portY + 25);
+    this.uiLayer.addChild(scTagBg, scTag);
 
-    const evoTag = makeText(curEvo.title, 18, PALETTE.goldBright, { bold: true });
-    evoTag.anchor.set(0.5, 0);
-    evoTag.position.set(portX + portW * 0.5, portY + portH - 34);
-    this.uiLayer.addChild(evoTag);
+    const evoTag = makeText(curEvo.title, 14.5, PALETTE.goldBright, { bold: true });
+    const evoTagW = Math.round(evoTag.width + 20);
+    const evoTagBg = new Graphics();
+    evoTagBg.rect(portX + portW - 12 - evoTagW, portY + 12, evoTagW, 28).fill({ color: 0x0c151c, alpha: 0.84 });
+    evoTagBg.rect(portX + portW - 12 - evoTagW, portY + 12, evoTagW, 28).stroke({ color: PALETTE.goldMid, width: 1.2, alpha: 0.8 });
+    evoTag.anchor.set(0.5);
+    evoTag.position.set(portX + portW - 12 - evoTagW * 0.5, portY + 26);
+    this.uiLayer.addChild(evoTagBg, evoTag);
 
-    // 右侧文字与技能说明
-    const tx = portX + portW + 24;
-    const tw = rightX + rightW - tx - 24;
+    // 右侧精简宽松信息区（留白充足，只保留核心境界名、定位与觉醒技）
+    const tx = portX + portW + 30;
+    const tw = rightX + rightW - tx - 28;
 
-    const hTitle = makeText(`${curChar.name}  ·  ${curDiff.name}试炼`, 28, PALETTE.goldBright, { bold: true });
-    hTitle.position.set(tx, lowerY + 24);
-    const hStat = makeText(
-      `气血上限 5 格   ·   每 6 关迎战镇境妖王   ·   40 关主线 + 无尽`,
-      15,
-      PALETTE.jade,
-      { wordWrapWidth: tw },
-    );
-    hStat.position.set(tx, hTitle.y + 42);
-    const hSum = makeText(curChar.summary, 15, PALETTE.textCream, { wordWrapWidth: tw });
-    hSum.position.set(tx, hStat.y + 34);
-    this.uiLayer.addChild(hTitle, hStat, hSum);
+    const hTitle = makeText(`${curChar.name} · ${curDiff.name}`, 32, PALETTE.goldBright, { bold: true });
+    hTitle.position.set(tx, lowerY + 34);
+    const hEpithet = makeText(curChar.epithet, 16, PALETTE.jade, { bold: true });
+    hEpithet.position.set(tx, hTitle.y + 46);
 
-    const skY = hSum.y + hSum.height + 18;
-    const skH = 124;
+    const hSum = makeText(curChar.summary, 15.5, 0xd4e2e6, { wordWrapWidth: tw });
+    hSum.position.set(tx, hEpithet.y + 38);
+    this.uiLayer.addChild(hTitle, hEpithet, hSum);
+
+    const skY = hSum.y + hSum.height + 28;
+    const skH = 158;
     const sg = new Graphics();
-    drawStonePanel(sg, tx, skY, tw, skH, { fill: 0x16222a, border: curEvo.accentHex, rivets: false });
+    drawStonePanel(sg, tx, skY, tw, skH, { fill: 0x152028, border: curEvo.accentHex, rivets: false });
     this.uiLayer.addChild(sg);
 
-    const skHead = makeText(`${curDiff.name}觉醒技 · 【${curEvo.skillName}】`, 17, PALETTE.goldBright, { bold: true });
-    skHead.position.set(tx + 14, skY + 12);
-    const skBody = makeText(curEvo.skillDesc, 15, PALETTE.textCream, { wordWrapWidth: tw - 28 });
-    skBody.position.set(tx + 14, skY + 42);
+    const skHead = makeText(`${curDiff.name}觉醒技 · 【${curEvo.skillName}】`, 18, PALETTE.goldBright, { bold: true });
+    skHead.position.set(tx + 18, skY + 18);
+    const skBody = makeText(curEvo.skillDesc, 15.5, PALETTE.textCream, { wordWrapWidth: tw - 36 });
+    skBody.position.set(tx + 18, skY + 56);
     this.uiLayer.addChild(skHead, skBody);
 
+    const metaNote = makeText('气血上限 5 格  ·  每 6 关镇境妖王  ·  40 关 + 无尽', 14, PALETTE.textMuted);
+    metaNote.position.set(tx, portY + portH - 22);
+    this.uiLayer.addChild(metaNote);
+
     // 底部大按钮：开始试炼 + 继续存档
-    const btnY = lowerY + lowerH - 78;
+    const btnY = lowerY + lowerH - 84;
     const hasSave = this.engine.hasSavedRun();
-    const bw1 = hasSave ? 450 : rightW - 48;
+    const bw1 = hasSave ? 470 : rightW - 52;
 
     const startBtn = createButton({
       w: bw1,
-      h: 58,
+      h: 60,
       label: canPlay ? `开始试炼 · ${curChar.name}（${curDiff.name}）` : '未解锁（通关前境或开预览）',
       gold: canPlay,
       disabled: !canPlay,
@@ -402,13 +424,13 @@ export class HallScene extends Container {
         this.onStartRun('xuanfu', this.selectedRealm);
       },
     });
-    startBtn.position.set(rightX + 24, btnY);
+    startBtn.position.set(rightX + 26, btnY);
     this.uiLayer.addChild(startBtn);
 
     if (hasSave) {
       const resumeBtn = createButton({
-        w: rightW - 64 - bw1,
-        h: 58,
+        w: rightW - 68 - bw1,
+        h: 60,
         label: '继续上次进度',
         accent: PALETTE.jade,
         fontSize: 19,
@@ -418,7 +440,7 @@ export class HallScene extends Container {
           this.onResumeRun();
         },
       });
-      resumeBtn.position.set(rightX + 40 + bw1, btnY);
+      resumeBtn.position.set(rightX + 42 + bw1, btnY);
       this.uiLayer.addChild(resumeBtn);
     }
 

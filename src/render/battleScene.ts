@@ -1,4 +1,4 @@
-import { Container, type FederatedPointerEvent, Graphics, Sprite, Text } from 'pixi.js';
+import { ColorMatrixFilter, Container, type FederatedPointerEvent, Graphics, Sprite, Text } from 'pixi.js';
 import type { CastOutcome, GameEngine } from '../core/engine';
 import type { GameTextures } from './assets';
 import { dieKey } from './assets';
@@ -19,7 +19,7 @@ import {
 import { getCharacter } from '../core/characters';
 import { getDifficulty } from '../core/difficulties';
 import { upcomingBossStageNum } from '../core/bosses';
-import type { Die, ElementType, LuckReward } from '../core/types';
+import type { CharacterId, Die, ElementType, LuckReward } from '../core/types';
 import { STAGE_H, STAGE_W, ZONES } from './layout';
 import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
 import {
@@ -60,6 +60,15 @@ const KILL_TAGS: Record<number, string> = {
 
 const SEAL_TIER_HEX = ['#67e2b3', '#bc9cff', '#ffbb43'];
 const SEAL_TIER_NUM = [0x67e2b3, 0xbc9cff, 0xffbb43];
+
+/** 人物被动精简标签（展示于人物血条上方，避免占据左上关卡卡空间） */
+const HERO_PASSIVE_SHORT: Record<CharacterId, string> = {
+  xuanfu: '翻骰多得购买点',
+  lingguang: '5秒速斩倍率',
+  tianji: '气运+1 · 乾坤改命',
+  fenlu: '入炉焚骰炼灵',
+  duohuo: '燃血百搭狂攻',
+};
 
 // 出骰区顶部唯一算分/终伤主舞台 & 骰下牌型条统一坐标（1620×818）
 const TALLY_STAGE_Y = 434; // 顶部主舞台：先燃「基础点数 × 倍率」，撞击消散后原地炸终伤大数字
@@ -114,6 +123,20 @@ interface StarParticle {
   y: number;
   vx: number;
   vy: number;
+  col: number;
+  size: number;
+  age: number;
+  life: number;
+}
+
+interface AshParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  swayPhase: number;
+  swaySpeed: number;
+  swayAmp: number;
   col: number;
   size: number;
   age: number;
@@ -229,6 +252,14 @@ export class BattleScene extends Container {
   private multGrowScale = 1;
   private flameSoundLvl = 0;
 
+  // 独立角色动画与四阶技能审核台状态（?qa=hero）
+  private heroReviewActive = false;
+  private heroReviewSceneId: number | null = null;
+  private heroReviewSlowMo = false;
+  private heroReviewVirtualNow = 0;
+  private heroReviewBar: Container | null = null;
+  private heroReviewTimers: number[] = [];
+
   // 黑焰诅咒骰动态精灵队列（覆盖翻滚动画、出骰区、新骰盘、拖拽副本，零 Canvas 重绘开销）
   private cursedAnimNodes: Array<{
     flameSp: Sprite;
@@ -238,18 +269,21 @@ export class BattleScene extends Container {
     seed: number;
   }> = [];
 
-  // 飘字、星屑、微弹簧动画与提示条
+  // 飘字、星屑、飞灰、微弹簧动画与提示条
   private pops: PopEffect[] = [];
   private stars: StarParticle[] = [];
+  private ashParticles: AshParticle[] = [];
   private springs: SpringAnim[] = [];
+  private activeBreakdownBar: Container | null = null;
   private toastWrap = new Container();
   private toastBg = new Graphics();
   private toastTxt: Text;
   private toastTimer = 0;
 
-  // 跨境黑屏转场（仅盖住右上战场）
+  // 跨境与入场黑屏渐显转场（仅盖住右上对战区，让夜战场景与敌方从黑幕中缓缓显现）
   private arenaCurtain = new Container();
   private curtainTimer = 0;
+  private curtainFadeDur = 0.55;
 
   // 顶部招式横幅 & 命中大数字
   private castBanner = new Container();
@@ -369,6 +403,7 @@ export class BattleScene extends Container {
 
     this.addChild(
       this.arenaEngine.sprite,
+      this.arenaEngine.hdSprite,
       this.arenaHudLayer,
       this.tableLayer,
       this.sidebarLayer,
@@ -402,6 +437,8 @@ export class BattleScene extends Container {
     this.castBanner.removeChildren();
     this.hitBanner.removeChildren();
     this.curtainLayer.removeChildren();
+    this.arenaCurtain.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.curtainTimer = 0;
     this.pendingRefineIdx = null;
     this.pendingRefineN = null;
     this.pendingReplaceOfferIdx = null;
@@ -483,7 +520,7 @@ export class BattleScene extends Container {
       this.rebuild();
     } else if (mode === 'boss' || mode === 'boss_brief' || mode === 'boss6' || mode === 'boss6_brief' || mode === 'boss24_brief') {
       const idx = mode === 'boss6' || mode === 'boss6_brief' ? 5 : mode === 'boss24_brief' ? 23 : 39;
-      if (mode === 'boss_brief') this.engine.run.realm = 3;
+      if (mode === 'boss_brief' || mode === 'boss') this.engine.run.realm = 3;
       this.engine.battle = this.engine.createBattleState(idx);
       this.shownBossBriefStage = this.engine.currentStage().stageNum;
       this.modal = mode === 'boss_brief' || mode === 'boss6_brief' || mode === 'boss24_brief' ? 'boss_brief' : null;
@@ -602,7 +639,454 @@ export class BattleScene extends Container {
         // 互动试演台：点击任意 0~6 档实时播放时停 + 全新符箓特效 + 招式横幅，并可切换剑修对比
         this.buildFxShowcaseBar();
       }
+    } else if (mode === 'hero') {
+      // 独立角色动画与四阶技能进化审核台（?qa=hero；支持 &realm=0..3&pose=idle|cast|hurt&spell=0..6&scene=0..7&ghost=1&snap=1）
+      const params = new URLSearchParams(window.location.search);
+      const initRealm = Math.max(0, Math.min(3, Number(params.get('realm') ?? 0) || 0)) as 0 | 1 | 2 | 3;
+      const initPose = params.get('pose') || 'idle';
+      const initScene = params.has('scene') ? Math.max(0, Math.min(7, Number(params.get('scene')) || 0)) : 5;
+      const initSpell = params.has('spell') ? Math.max(0, Math.min(6, Number(params.get('spell')) || 0)) : null;
+      const isSnap = params.get('snap') === '1';
+
+      this.engine.run.characterId = 'xuanfu';
+      this.engine.run.realm = initRealm;
+      this.engine.battle = this.engine.createBattleState(5); // 忘川渡口默认实景
+      this.shownBossBriefStage = 6;
+      this.modal = null;
+
+      this.heroReviewActive = true;
+      this.heroReviewSceneId = initScene;
+      this.heroReviewSlowMo = false;
+      this.heroReviewVirtualNow = performance.now();
+
+      this.arenaEngine.useRealmHero = true;
+      this.arenaEngine.realmTier = initRealm;
+      this.arenaEngine.sceneId = initScene;
+      this.arenaEngine.forceCastPose = initPose === 'cast';
+      this.arenaEngine.forceHurt = initPose === 'hurt' ? 0.85 : 0;
+      this.arenaEngine.showOldGhost = params.get('ghost') === '1';
+      this.arenaEngine.qaFreezeNow = null;
+      this.arenaEngine.still = null;
+      this.arenaEngine.action = null;
+
+      this.rebuild();
+
+      if (initSpell !== null && isSnap) {
+        const baseNow = 10000;
+        const offsetMs = params.get('phase') === 'hit' ? 520 : params.get('phase') === 'still' ? 680 : 340;
+        if (params.get('phase') === 'still' && initSpell >= 4) {
+          this.arenaEngine.still = { start: baseNow, duration: 1000, tier: initSpell };
+        } else {
+          this.arenaEngine.action = { start: baseNow, counter: false, tier: initSpell, foeId: this.engine.currentStage().foeId };
+        }
+        this.arenaEngine.qaFreezeNow = baseNow + offsetMs;
+        this.showCastBanner(initSpell);
+        this.arenaEngine.render(baseNow + offsetMs);
+        this.buildHeroReviewBar();
+      } else if (initSpell !== null) {
+        this.triggerHeroReviewSpell(initSpell);
+      } else {
+        this.buildHeroReviewBar();
+      }
+    } else if (mode === 'clear_small') {
+      // 小关过关验收态：上方对战区降下黑幕 + 下方可见骰子化灰消散定格（含漂浮飞灰粒子）
+      this.engine.run.realm = 2; // 元婴期顺带验血条与高清角色对齐
+      this.engine.battle = this.engine.createBattleState(1); // 第 2 关普通小关
+      this.modal = null;
+      this.engine.seedDice();
+      this.engine.rollFresh(Date.now());
+      this.engine.battle.keep = [
+        { id: 'k1', el: '金', n: 5 },
+        { id: 'k2', el: '木', n: 4 },
+        { id: 'k3', el: '水', n: 3 },
+      ];
+      this.engine.battle.fresh = [
+        { id: 'f1', el: '火', n: 6 },
+        { id: 'f2', el: '土', n: 5 },
+        { id: 'f3', el: '金', n: 2 },
+        { id: 'f4', el: '火', n: 4 },
+        { id: 'f5', el: '木', n: 6 },
+      ];
+      this.engine.battle.selected = ['k1', 'k2', 'f1', 'f2', 'f4'];
+      this.engine.battle.enemyHP = 0;
+      this.engine.battle.phase = 'cleared';
+      this.engine.battle.receipt = { base: 8, bonus: 3, bossBonus: 0, nextHpHalf: 10, healedHalf: 2 };
+      this.rebuild();
+
+      // 冻结盘面所有可见骰于「化灰消散中段」以直观验收灰化与飞灰上升效果
+      const allVis = [...this.castDiceNodes, ...this.holdDiceNodes, ...this.freshDiceNodes];
+      allVis.forEach((item, idx) => {
+        const resin = item.node.getChildByLabel('resin') as Sprite | null;
+        if (!resin) {
+          item.node.alpha = 0.28;
+          return;
+        }
+        const p = 0.42 + (idx % 3) * 0.14;
+        const cm = new ColorMatrixFilter();
+        this.setAshColorMatrix(cm, p);
+        item.node.filters = [cm];
+        const ov = new Graphics();
+        this.drawAshErosionOverlay(ov, p, this.dieAnimSeed(item.dieId));
+        item.node.addChild(ov);
+        item.node.position.set(item.cx + p * 12, item.cy - p * 16);
+        item.node.scale.set(lerp(1, 0.86, p * p));
+        item.node.alpha = lerp(1, 0.32, p);
+        this.spawnAshDust(item.cx + p * 8, item.cy - p * 10, 14, 34);
+      });
+
+      // 上方对战区独立黑幕预览
+      const a = ZONES.arena;
+      const cx = a.x + a.w * 0.5;
+      const cy = a.y + a.h * 0.5;
+      const st = this.engine.currentStage();
+      const root = new Container();
+      const bg = new Graphics();
+      bg.rect(a.x, a.y, a.w, a.h).fill({ color: 0x050a11, alpha: 0.9 });
+      bg.rect(cx - 250, a.y + 42, 500, 2).fill({ color: 0xe6b458, alpha: 0.75 });
+      bg.rect(cx - 250, a.y + a.h - 46, 500, 2).fill({ color: 0xe6b458, alpha: 0.55 });
+      bg.rect(a.x, a.y + a.h - 3, a.w, 3).fill({ color: 0x8a754c, alpha: 0.85 });
+      const title = makeText(`第 ${st.stageNum} 局 · 驱邪破阵`, 34, 0xffe6a1, { bold: true, stroke: 0x3b1e0e });
+      title.anchor.set(0.5);
+      title.position.set(cx, a.y + 84);
+      const sub = makeText(`已驱除 ${st.name}`, 17.5, 0x9ec8be, { bold: true });
+      sub.anchor.set(0.5);
+      sub.position.set(cx, a.y + 124);
+      const purse = new Container();
+      purse.position.set(cx, cy + 16);
+      const pg = new Graphics();
+      drawStonePanel(pg, -280, -40, 560, 80, { fill: 0x131d24, border: 0xd9aa52, alpha: 0.95 });
+      pg.rect(-12, -24, 1.5, 48).fill({ color: 0x3d515c });
+      const coinSp = new Sprite(this.textures.bagua.coin);
+      coinSp.anchor.set(0.5);
+      coinSp.scale.set(1.65);
+      coinSp.position.set(-228, 0);
+      const numSp = new Sprite(
+        getChunkyTexture('69', { scale: 3.5, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b' }),
+      );
+      numSp.anchor.set(1, 0.5);
+      numSp.position.set(-108, 0);
+      const gainSp = new Sprite(
+        getChunkyTexture('+11', { scale: 2.8, outline: '#0c3526', top: '#e4fff0', mid: '#7cf2bb', bot: '#2ea67a' }),
+      );
+      gainSp.anchor.set(0, 0.5);
+      gainSp.position.set(-94, 0);
+      const rLine1 = makeText('过关 +8   ·   余血 +3', 16, 0xefe0ba, { bold: true });
+      rLine1.position.set(12, -22);
+      const rLine2 = makeText('战后调息：气血 5 / 5', 14.5, 0x89d6b8);
+      rLine2.position.set(12, 6);
+      purse.addChild(pg, coinSp, numSp, gainSp, rLine1, rLine2);
+      const hint = makeText('即将自动进入下一关…   （点击对战区可立即跳过）', 14.5, 0xc7ba99);
+      hint.anchor.set(0.5);
+      hint.position.set(cx, a.y + a.h - 24);
+      root.addChild(bg, title, sub, purse, hint);
+      this.curtainLayer.addChild(root);
+    } else if (mode === 'result_boss' || mode === 'result_final' || mode === 'result_lost') {
+      // 全屏透明黑幕 + 图表化 BOSS / 终极 / 落败结算页视觉验收态
+      const isFinal = mode === 'result_final';
+      const isLost = mode === 'result_lost';
+      this.engine.run.realm = isFinal ? 3 : 2;
+      this.engine.run.coins = 86;
+      this.engine.run.bestHit = 5420;
+      const stageIdx = isFinal ? 39 : 5;
+      this.engine.battle = this.engine.createBattleState(stageIdx);
+      this.shownBossBriefStage = this.engine.currentStage().stageNum;
+
+      const sampleHands: Array<{
+        total: number;
+        pName: string;
+        eName: string;
+        dice: Array<[ElementType, number]>;
+      }> = isLost
+        ? [
+            { total: 780, pName: '两对', eName: '三同火', dice: [['火', 5], ['火', 5], ['火', 2], ['金', 2], ['水', 4]] },
+            { total: 1460, pName: '葫芦', eName: '无', dice: [['金', 6], ['木', 6], ['火', 6], ['土', 3], ['水', 3]] },
+            { total: 1920, pName: '顺子', eName: '五行齐全', dice: [['金', 2], ['木', 3], ['水', 4], ['火', 5], ['土', 6]] },
+            { total: 1120, pName: '三条', eName: '三同金', dice: [['金', 4], ['金', 4], ['金', 1], ['火', 4], ['土', 2]] },
+          ]
+        : [
+            { total: 960, pName: '三条', eName: '三同火', dice: [['火', 6], ['火', 6], ['火', 3], ['金', 6], ['木', 2]] },
+            { total: 2180, pName: '顺子', eName: '五行齐全', dice: [['金', 2], ['木', 3], ['水', 4], ['火', 5], ['土', 6]] },
+            { total: 1640, pName: '葫芦', eName: '三同水', dice: [['水', 5], ['水', 5], ['水', 2], ['火', 5], ['金', 2]] },
+            { total: 5420, pName: '五同点', eName: '五行齐全', dice: [['金', 6], ['木', 6], ['水', 6], ['火', 6], ['土', 6]] },
+            { total: 2890, pName: '四同点', eName: '四同火', dice: [['火', 6], ['火', 6], ['火', 6], ['火', 3], ['金', 6]] },
+          ];
+
+      this.engine.handHistory = sampleHands.map((sh, i) => ({
+        kept: [],
+        fresh: [],
+        dice: sh.dice.map(([el, n], j) => ({ id: `qa-${i}-${j}`, el, n })),
+        score: {
+          pName: sh.pName,
+          pScore: 80,
+          pMult: 6,
+          eName: sh.eName,
+          eScore: 40,
+          eMult: 3,
+          pipScore: 24,
+          pipIndices: [0, 1, 2, 3, 4],
+          combo: sh.eName !== '无',
+          bonus: 2,
+          chips: 180,
+          mult: Math.max(4, Math.round(sh.total / 180)),
+          xMult: 1,
+          total: sh.total,
+          dieBonuses: {},
+          markChips: 0,
+          markMult: 0,
+          markXMult: 1,
+          spellMult: 1,
+          chain: 1,
+          nextShuangxiu: 0,
+          grewShuangxiu: false,
+          effects: [],
+        },
+        nextKeep: [],
+        enemyHP: 0,
+        hpHalf: isLost ? 0 : 8,
+      }));
+      this.engine.battle.used = sampleHands.length;
+      this.engine.battle.damage = sampleHands.reduce((s, h) => s + h.total, 0);
+      this.engine.battle.enemyMaxHP = isLost ? this.engine.battle.damage + 2150 : Math.max(3880, this.engine.battle.damage - 1420);
+      this.engine.battle.enemyHP = isLost ? 2150 : 0;
+      this.engine.battle.hpHalf = isLost ? 0 : 8;
+      this.engine.battle.phase = isLost ? 'lost' : 'cleared';
+      this.engine.battle.receipt = isLost ? null : { base: 14, bonus: 6, bossBonus: 12, nextHpHalf: 10, healedHalf: 2 };
+      this.modal = 'result';
+      this.rebuild();
     }
+  }
+
+  private clearHeroReviewTimers(): void {
+    for (const id of this.heroReviewTimers) window.clearTimeout(id);
+    this.heroReviewTimers = [];
+  }
+
+  private triggerHeroReviewSpell(tier: number): void {
+    this.clearHeroReviewTimers();
+    this.arenaEngine.qaFreezeNow = null;
+    this.arenaEngine.still = null;
+    this.arenaEngine.action = null;
+    this.arenaEngine.forceCastPose = false;
+    this.arenaEngine.forceHurt = 0;
+
+    const scale = this.heroReviewSlowMo ? 0.35 : 1;
+    const now = this.heroReviewSlowMo ? this.heroReviewVirtualNow : performance.now();
+    this.showCastBanner(tier);
+    if (tier >= 4) {
+      const freezeDur = [1150, 1360, 1580][tier - 4] ?? 1150;
+      this.arenaEngine.still = { start: now, duration: freezeDur, tier };
+      soundEngine.sample('freeze', 0.65, 1);
+      const tId = window.setTimeout(() => {
+        this.arenaEngine.still = null;
+        const fireNow = this.heroReviewSlowMo ? this.heroReviewVirtualNow : performance.now();
+        this.arenaEngine.action = { start: fireNow, counter: false, tier, foeId: this.engine.currentStage().foeId };
+        soundEngine.attackHit(tier);
+      }, Math.round(freezeDur / scale));
+      this.heroReviewTimers.push(tId);
+    } else {
+      this.arenaEngine.action = { start: now, counter: false, tier, foeId: this.engine.currentStage().foeId };
+      soundEngine.attackHit(tier);
+    }
+    this.buildHeroReviewBar();
+  }
+
+  private buildHeroReviewBar(): void {
+    if (this.heroReviewBar) {
+      this.heroReviewBar.parent?.removeChild(this.heroReviewBar);
+      this.heroReviewBar.destroy({ children: true });
+      this.heroReviewBar = null;
+    }
+
+    const bar = new Container();
+    this.heroReviewBar = bar;
+    const m = ZONES.table;
+    const bw = m.w - 32;
+    const bh = 252;
+    const bx = m.x + 16;
+    const by = m.y + 72;
+    const bg = new Graphics();
+    drawStonePanel(bg, bx, by, bw, bh, { fill: 0x0f1820, border: PALETTE.goldMid });
+    bar.addChild(bg);
+
+    const realmNames = ['炼气', '筑基', '元婴', '化神'] as const;
+    const sceneNames = ['山门夜色', '荒原鬼道', '古刹禅林', '血色祠堂', '红月荒村', '忘川渡口', '倒悬天宫', '幽冥鬼殿'];
+    const curRealm = Math.max(0, Math.min(3, this.arenaEngine.realmTier));
+    const isCastingSpell = Boolean(this.arenaEngine.action || this.arenaEngine.still);
+    const poseLabel = this.arenaEngine.forceCastPose
+      ? '施法定格'
+      : this.arenaEngine.forceHurt > 0
+        ? '受击震颤'
+        : isCastingSpell
+          ? '招式演出'
+          : '待机呼吸';
+    const curScene = this.arenaEngine.sceneId;
+
+    const title = makeText(
+      `四阶形态与技能独立审核台  ·  当前：${realmNames[curRealm]}期 / ${poseLabel} / ${sceneNames[curScene] || `秘境${curScene}`} / ${curRealm === 0 ? '原版精绘骨骼（保留）' : this.arenaEngine.useRealmHero ? '高清 1338×374 拆区骨骼' : '旧版 tao.png 对比'}`,
+      16.5,
+      PALETTE.goldBright,
+      { bold: true },
+    );
+    title.position.set(bx + 20, by + 14);
+    bar.addChild(title);
+
+    const sub = makeText(
+      '注：炼气期保留原版动态拂尘骨骼不动；筑基/元婴/化神已正式接入原生高清叠加层 + 拆区飘带骨骼 + 全新大尺度技能演出。',
+      12.5,
+      PALETTE.textMuted,
+    );
+    sub.position.set(bx + 20, by + 40);
+    bar.addChild(sub);
+
+    // 第 1 行：4 境界切换
+    const rW = Math.floor((bw - 40 - 3 * 10) / 4);
+    const rSub = ['原版动态拂尘骨骼（不动）', '高清飘带骨骼 · 青风万符', '高清金丹星环 · 贯穿天雷', '高清背轮仙山 · 移山压顶'];
+    for (let r = 0; r < 4; r++) {
+      const active = curRealm === r;
+      const btn = createButton({
+        w: rW,
+        h: 50,
+        label: `${['一', '二', '三', '四'][r]}阶 · ${realmNames[r]}期`,
+        subLabel: rSub[r],
+        gold: active,
+        accent: active ? PALETTE.goldBright : r === 3 ? 0xffd25e : r === 2 ? 0x62d9ff : PALETTE.jade,
+        fontSize: 15,
+        rivets: false,
+        onClick: () => {
+          this.clearHeroReviewTimers();
+          this.engine.run.realm = r as 0 | 1 | 2 | 3;
+          this.arenaEngine.realmTier = r;
+          this.arenaEngine.qaFreezeNow = null;
+          this.arenaEngine.still = null;
+          this.arenaEngine.action = null;
+          this.buildArenaHudOnly();
+          this.buildHeroReviewBar();
+        },
+      });
+      btn.position.set(bx + 20 + r * (rW + 10), by + 64);
+      bar.addChild(btn);
+    }
+
+    // 第 2 行：姿势 / 对比 / 夜景 / 慢放 控制
+    const controls: Array<{ label: string; active: boolean; accent?: number; onClick: () => void }> = [
+      {
+        label: '待机呼吸',
+        active: !this.arenaEngine.forceCastPose && this.arenaEngine.forceHurt === 0 && !isCastingSpell,
+        accent: PALETTE.jade,
+        onClick: () => {
+          this.clearHeroReviewTimers();
+          this.arenaEngine.action = null;
+          this.arenaEngine.still = null;
+          this.arenaEngine.forceCastPose = false;
+          this.arenaEngine.forceHurt = 0;
+          this.buildHeroReviewBar();
+        },
+      },
+      {
+        label: '施法定格',
+        active: this.arenaEngine.forceCastPose,
+        accent: PALETTE.cyan,
+        onClick: () => {
+          this.clearHeroReviewTimers();
+          this.arenaEngine.action = null;
+          this.arenaEngine.still = null;
+          this.arenaEngine.forceCastPose = true;
+          this.arenaEngine.forceHurt = 0;
+          this.buildHeroReviewBar();
+        },
+      },
+      {
+        label: '受击震颤',
+        active: this.arenaEngine.forceHurt > 0,
+        accent: 0xff6b72,
+        onClick: () => {
+          this.clearHeroReviewTimers();
+          this.arenaEngine.action = null;
+          this.arenaEngine.still = null;
+          this.arenaEngine.forceCastPose = false;
+          this.arenaEngine.forceHurt = this.arenaEngine.forceHurt > 0 ? 0 : 0.85;
+          this.buildHeroReviewBar();
+        },
+      },
+      {
+        label: `旧版虚影：${this.arenaEngine.showOldGhost ? '开' : '关'}`,
+        active: this.arenaEngine.showOldGhost,
+        accent: 0xc89eff,
+        onClick: () => {
+          this.arenaEngine.showOldGhost = !this.arenaEngine.showOldGhost;
+          this.buildHeroReviewBar();
+        },
+      },
+      {
+        label: this.arenaEngine.useRealmHero ? '⇄ 看旧版 tao' : '⇄ 看新版四阶',
+        active: !this.arenaEngine.useRealmHero,
+        accent: PALETTE.amber,
+        onClick: () => {
+          this.arenaEngine.useRealmHero = !this.arenaEngine.useRealmHero;
+          this.buildHeroReviewBar();
+        },
+      },
+      {
+        label: '⇄ 切换夜景',
+        active: false,
+        accent: PALETTE.cyan,
+        onClick: () => {
+          const next = ((this.heroReviewSceneId ?? this.arenaEngine.sceneId) + 1) % 8;
+          this.heroReviewSceneId = next;
+          this.arenaEngine.sceneId = next;
+          this.buildHeroReviewBar();
+        },
+      },
+      {
+        label: `慢放：${this.heroReviewSlowMo ? '0.35×' : '1.0×'}`,
+        active: this.heroReviewSlowMo,
+        accent: 0xf7a3ff,
+        onClick: () => {
+          this.heroReviewSlowMo = !this.heroReviewSlowMo;
+          if (this.heroReviewSlowMo) {
+            this.heroReviewVirtualNow = performance.now();
+          }
+          this.buildHeroReviewBar();
+        },
+      },
+    ];
+
+    const cW = Math.floor((bw - 40 - (controls.length - 1) * 8) / controls.length);
+    controls.forEach((ctrl, idx) => {
+      const cb = createButton({
+        w: cW,
+        h: 36,
+        label: ctrl.label,
+        gold: ctrl.active,
+        accent: ctrl.accent,
+        fontSize: 12.5,
+        rivets: false,
+        onClick: ctrl.onClick,
+      });
+      cb.position.set(bx + 20 + idx * (cW + 8), by + 126);
+      bar.addChild(cb);
+    });
+
+    // 第 3 行：7 档招式试演（按当前选定境界叠加专属进化演出！）
+    const sW = Math.floor((bw - 40 - 6 * 8) / 7);
+    for (let tier = 0; tier <= 6; tier++) {
+      const name = spellNameFor('xuanfu', tier);
+      const sb = createButton({
+        w: sW,
+        h: 64,
+        label: `${tier}档 · ${name}`,
+        subLabel: tier >= 6 ? '超必杀 · 时停' : tier >= 4 ? '必杀 · 时停' : `${realmNames[curRealm]}进化`,
+        gold: tier >= 4,
+        accent: tier >= 6 ? 0xf7a3ff : tier >= 4 ? PALETTE.goldMid : PALETTE.jade,
+        fontSize: 13.5,
+        rivets: false,
+        onClick: () => this.triggerHeroReviewSpell(tier),
+      });
+      sb.position.set(bx + 20 + tier * (sW + 8), by + 174);
+      bar.addChild(sb);
+    }
+
+    this.tableLayer.addChild(bar);
   }
 
   private buildFxShowcaseBar(): void {
@@ -745,7 +1229,7 @@ export class BattleScene extends Container {
     const st = this.engine.currentStage();
     this.arenaEngine.characterId = this.engine.run.characterId;
     this.arenaEngine.realmTier = this.engine.run.realm;
-    this.arenaEngine.sceneId = st.sceneId;
+    this.arenaEngine.sceneId = this.heroReviewActive && this.heroReviewSceneId !== null ? this.heroReviewSceneId : st.sceneId;
     this.arenaEngine.foeId = st.foeId;
     this.arenaEngine.endless = st.endless;
     this.arenaEngine.enemyAlive = this.engine.battle.enemyHP > 0;
@@ -763,6 +1247,67 @@ export class BattleScene extends Container {
 
   private addSpring(node: Container, dur: number, fn: (q: number) => void, onDone?: () => void): void {
     this.springs.push({ node, age: 0, dur, fn, onDone });
+  }
+
+  /** 进战黑屏渐显揭幕（点击「开始试炼 / 继续进度」后，对战区先呈墨黑幕布与入场题字，随后缓缓褪黑显现夜战场景） */
+  playEntryReveal(): void {
+    this.arenaCurtain.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const a = ZONES.arena;
+    const st = this.engine.currentStage();
+    const ch = getCharacter(this.engine.run.characterId);
+    const diff = getDifficulty(this.engine.run.realm);
+    const cx = a.x + a.w * 0.5;
+    const cy = a.y + a.h * 0.5;
+
+    const g = new Graphics();
+    g.rect(a.x, a.y, a.w, a.h).fill({ color: 0x04080d, alpha: 0.98 });
+    g.rect(cx - 230, cy - 62, 460, 1.8).fill({ color: PALETTE.goldMid, alpha: 0.72 });
+    g.rect(cx - 230, cy + 62, 460, 1.8).fill({ color: PALETTE.goldMid, alpha: 0.72 });
+    g.eventMode = 'static';
+    g.cursor = 'pointer';
+    g.on('pointerup', () => {
+      if (this.curtainTimer > 0.22) this.curtainTimer = 0.22;
+    });
+    this.arenaCurtain.addChild(g);
+
+    const t1 = makeText(`${ch.name}  ·  ${diff.name}试炼`, 15.5, 0x9ec8be, { bold: true });
+    t1.anchor.set(0.5);
+    t1.position.set(cx, cy - 36);
+    const t2 = makeText(`第 ${st.stageNum} 关 · ${st.sceneName}`, 40, PALETTE.goldBright, { bold: true, stroke: 0x261507 });
+    t2.anchor.set(0.5);
+    t2.position.set(cx, cy + 2);
+    const t3 = makeText(
+      `妖邪现身：${st.name}${st.finalBoss ? ' · 终极鬼王' : st.boss ? ' · 镇境妖王' : ''}`,
+      16,
+      PALETTE.textCream,
+    );
+    t3.anchor.set(0.5);
+    t3.position.set(cx, cy + 38);
+    this.arenaCurtain.addChild(t1, t2, t3);
+
+    this.arenaCurtain.alpha = 1;
+    this.curtainFadeDur = 0.88;
+    this.curtainTimer = 1.48; // 配合外层 0.44s 渐开，对战区先停留展示题字再优雅淡显夜战实景
+  }
+
+  /** 同秘境换关黑幕渐显（避免新怪突兀切出，从黑幕柔和浮现） */
+  private triggerArenaFadeIn(stageNum: number, foeName: string): void {
+    this.arenaCurtain.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const a = ZONES.arena;
+    const cx = a.x + a.w * 0.5;
+    const cy = a.y + a.h * 0.5;
+    const g = new Graphics();
+    g.rect(a.x, a.y, a.w, a.h).fill({ color: 0x04080d, alpha: 0.96 });
+    this.arenaCurtain.addChild(g);
+
+    const t1 = makeText(`第 ${stageNum} 局  ·  ${foeName} 现身`, 24, 0xffe4a0, { bold: true, stroke: 0x221206 });
+    t1.anchor.set(0.5);
+    t1.position.set(cx, cy);
+    this.arenaCurtain.addChild(t1);
+
+    this.arenaCurtain.alpha = 1;
+    this.curtainFadeDur = 0.58;
+    this.curtainTimer = 0.72;
   }
 
   private triggerRealmCurtain(sceneName: string, stageNum: number, foeName: string): void {
@@ -787,6 +1332,7 @@ export class BattleScene extends Container {
     t3.position.set(cx, cy + 36);
     this.arenaCurtain.addChild(t1, t2, t3);
     this.arenaCurtain.alpha = 1;
+    this.curtainFadeDur = 0.62;
     this.curtainTimer = 1.65;
   }
 
@@ -807,6 +1353,26 @@ export class BattleScene extends Container {
     }
   }
 
+  private spawnAshDust(x: number, y: number, count = 8, spread = 34): void {
+    const ashPalette = [0xe4e8ec, 0xc3cad2, 0x9aa2ab, 0x727a84, 0x4e545c];
+    for (let i = 0; i < count; i++) {
+      const isEmber = i === 0 && Math.random() < 0.28;
+      this.ashParticles.push({
+        x: x + (Math.random() - 0.5) * spread * 2,
+        y: y + (Math.random() - 0.5) * spread * 1.8,
+        vx: 16 + Math.random() * 48,
+        vy: -(34 + Math.random() * 72),
+        swayPhase: Math.random() * Math.PI * 2,
+        swaySpeed: 3.5 + Math.random() * 4.5,
+        swayAmp: 12 + Math.random() * 20,
+        col: isEmber ? 0xe09f5a : ashPalette[Math.floor(Math.random() * ashPalette.length)],
+        size: isEmber ? 2.5 : 2 + Math.random() * 3.5,
+        age: 0,
+        life: 0.58 + Math.random() * 0.52,
+      });
+    }
+  }
+
   private spawnPop(node: Container, x: number, y: number, life = 0.58, vy = -48, startScale = 1.24): void {
     node.position.set(x, y);
     node.scale.set(startScale);
@@ -819,9 +1385,21 @@ export class BattleScene extends Container {
     this.elapsed += dt;
     const now = performance.now();
 
-    // 全屏弹窗遮挡时暂停战场渲染省电（与 v14.2 一致）
+    // 全屏弹窗遮挡时暂停战场渲染省电（结算黑幕期间驱动主角实时高清待机动画）
     if (!this.modal || this.modal === 'opening') {
-      this.arenaEngine.render(now);
+      if (this.heroReviewActive && this.heroReviewSlowMo) {
+        this.heroReviewVirtualNow += dt * 1000 * 0.35;
+        this.arenaEngine.render(this.heroReviewVirtualNow);
+      } else {
+        this.arenaEngine.render(now);
+      }
+    } else if (this.modal === 'result') {
+      this.arenaEngine.hdRenderer.renderPortrait(
+        this.engine.run.characterId,
+        this.engine.run.realm,
+        this.elapsed,
+        this.engine.battle.phase === 'lost',
+      );
     }
 
     // 阶段高亮引导呼吸
@@ -903,7 +1481,7 @@ export class BattleScene extends Container {
       }
     }
 
-    // 星屑粒子更新
+    // 星屑 & 飞灰粒子更新
     this.fxGfx.clear();
     for (let i = this.stars.length - 1; i >= 0; i--) {
       const s = this.stars[i];
@@ -917,6 +1495,21 @@ export class BattleScene extends Container {
       s.y += s.vy * dt;
       const a = 1 - s.age / s.life;
       this.fxGfx.rect(s.x - s.size * 0.5, s.y - s.size * 0.5, s.size, s.size).fill({ color: s.col, alpha: a });
+    }
+    for (let i = this.ashParticles.length - 1; i >= 0; i--) {
+      const p = this.ashParticles[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        this.ashParticles.splice(i, 1);
+        continue;
+      }
+      const q = p.age / p.life;
+      p.vy -= 18 * dt; // 轻烟飞灰向上微浮
+      p.x += (p.vx + Math.sin(p.swayPhase + p.age * p.swaySpeed) * p.swayAmp) * dt;
+      p.y += p.vy * dt;
+      const a = q < 0.15 ? q / 0.15 : (1 - (q - 0.15) / 0.85) * 0.92;
+      const sz = Math.max(1.2, p.size * (1 - q * 0.45));
+      this.fxGfx.rect(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz).fill({ color: p.col, alpha: a });
     }
 
     // 浮动数字更新
@@ -935,13 +1528,15 @@ export class BattleScene extends Container {
       p.node.alpha = q > 0.65 ? Math.max(0, 1 - (q - 0.65) / 0.35) : 1;
     }
 
-    // 跨境黑屏淡出
+    // 对战区黑幕平滑渐显（支持入场揭幕 / 跨境新幕 / 同境换关渐显）
     if (this.curtainTimer > 0) {
       this.curtainTimer -= dt;
       if (this.curtainTimer <= 0) {
         this.arenaCurtain.removeChildren().forEach((c) => c.destroy({ children: true }));
-      } else if (this.curtainTimer < 0.45) {
-        this.arenaCurtain.alpha = this.curtainTimer / 0.45;
+        this.arenaCurtain.alpha = 1;
+      } else if (this.curtainTimer < this.curtainFadeDur) {
+        const frac = clamp01(this.curtainTimer / this.curtainFadeDur);
+        this.arenaCurtain.alpha = frac * frac; // 柔和缓出曲线，渐显更自然细腻
       }
     }
 
@@ -973,15 +1568,26 @@ export class BattleScene extends Container {
     this.moneyValueText = null;
     this.formulaTextNode = null;
     this.noteTextNode = null;
+    this.activeBreakdownBar = null;
 
     this.buildSidebar();
     this.buildArenaHud();
     this.buildTable();
 
     if (this.modal) {
+      if (this.modal === 'result') {
+        this.arenaEngine.hdRenderer.renderPortrait(
+          this.engine.run.characterId,
+          this.engine.run.realm,
+          this.elapsed,
+          this.engine.battle.phase === 'lost',
+          true,
+        );
+      }
       renderBattleModal(this.modalLayer, this.modal, {
         engine: this.engine,
         textures: this.textures,
+        heroPortraitTexture: this.arenaEngine.hdRenderer.portraitTexture,
         lastCast: this.lastCast,
         detailsTab: this.detailsTab,
         shopRefTab: this.shopRefTab,
@@ -1049,6 +1655,8 @@ export class BattleScene extends Container {
     soundEngine.setScene(nxt.sceneId);
     if (nxt.sceneId !== prevScene) {
       this.triggerRealmCurtain(nxt.sceneName, nxt.stageNum, nxt.name);
+    } else {
+      this.triggerArenaFadeIn(nxt.stageNum, nxt.name);
     }
     if (nxt.boss && nxt.affixes.length > 0 && this.shownBossBriefStage !== nxt.stageNum) {
       this.shownBossBriefStage = nxt.stageNum;
@@ -1081,27 +1689,32 @@ export class BattleScene extends Container {
     const pw = sb.w - 28;
     let y = 14;
 
-    // 1. 关卡牌
-    const stageH = 142;
+    // 1. 关卡牌（加高排版并彻底防溢出：释放道具骰下方留白，人物被动改至血条上方展示）
+    const stageH = 188;
     const stG = new Graphics();
     drawStonePanel(stG, px, y, pw, stageH, { fill: 0x18232b, border: PALETTE.ironEdge });
     this.sidebarLayer.addChild(stG);
 
     const mark = new Sprite(this.textures.bagua.taijiSeal);
-    mark.scale.set(1.42);
+    mark.scale.set(1.32);
     mark.position.set(px + 12, y + 14);
     this.sidebarLayer.addChild(mark);
 
+    const textMaxW = pw - 84;
     const l1 = makeText(`${st.endless ? '无尽 ' : ''}第 ${st.stageNum} 局 · 第 ${b.used + 1} 回合`, 15.5, PALETTE.goldBright, { bold: true });
-    l1.position.set(px + 78, y + 16);
+    l1.position.set(px + 72, y + 18);
+    if (l1.width > textMaxW) l1.scale.set(textMaxW / l1.width);
     const l2 = makeText(`${st.sceneName}（${diff.name}）`, 14, st.endless ? PALETTE.violet : 0xd6eee5, { bold: true });
-    l2.position.set(px + 78, y + 42);
-    const l3 = makeText(`${ch.name} · 翻骰多得购买点`, 12.5, PALETTE.textMuted);
-    l3.position.set(px + 78, y + 66);
-    this.sidebarLayer.addChild(l1, l2, l3);
+    l2.position.set(px + 72, y + 46);
+    if (l2.width > textMaxW) l2.scale.set(textMaxW / l2.width);
+    this.sidebarLayer.addChild(l1, l2);
+
+    const stDiv = new Graphics();
+    stDiv.rect(px + 14, y + 80, pw - 28, 1.5).fill({ color: 0x334752, alpha: 0.9 });
+    this.sidebarLayer.addChild(stDiv);
 
     // 6 关一幕钻石进度条
-    const stepsY = y + 96;
+    const stepsY = y + 94;
     const stepLine = new Graphics();
     stepLine.rect(px + 22, stepsY + 5, pw - 44, 3).fill({ color: 0x485a63 });
     const posInChap = st.finalBoss ? 5 : (st.stageNum - 1) % 6;
@@ -1120,18 +1733,37 @@ export class BattleScene extends Container {
     const bossPrev = nextBoss ? stageAt(nextBoss - 1, run.realm) : null;
     const bTag = bossPrev
       ? (bossPrev.affixes.length
-        ? `${nextBoss}关BOSS：${bossPrev.affixes.map((a) => a.shortTag).join('·')}`
+        ? `${nextBoss}关BOSS：${bossPrev.affixes.map((a) => a.shortTag).join(' · ')}`
         : nextBoss === CLEAR_STAGE
           ? `40关终极鬼王 · ${bossPrev.name}`
           : `${nextBoss}关镇境妖王 · ${bossPrev.name}`)
       : st.endless
         ? '无尽试炼 · 60关天劫壁垒'
         : '40 关终极鬼王在望';
-    const bossLine = makeText(bTag, 12, nextBoss === st.stageNum ? PALETTE.crimson : PALETTE.amber, { bold: true });
-    bossLine.anchor.set(0.5, 0);
-    bossLine.position.set(px + pw * 0.5, y + 118);
+
+    // BOSS 预告内嵌栏：自动换行 + 限高防溢出
+    const bossBoxY = y + 118;
+    const bossBoxH = 58;
+    const bossPlate = new Graphics();
+    bossPlate.rect(px + 10, bossBoxY, pw - 20, bossBoxH).fill({ color: 0x101920, alpha: 0.85 });
+    bossPlate.rect(px + 10, bossBoxY, pw - 20, bossBoxH).stroke({
+      color: nextBoss === st.stageNum ? 0x993e3e : 0x354954,
+      width: 1.5,
+    });
+    this.sidebarLayer.addChild(bossPlate);
+
+    const bossLine = makeText(bTag, 12.5, nextBoss === st.stageNum ? 0xff8b7d : PALETTE.amber, {
+      bold: true,
+      align: 'center',
+      wordWrapWidth: pw - 36,
+    });
+    bossLine.anchor.set(0.5);
+    bossLine.position.set(px + pw * 0.5, bossBoxY + bossBoxH * 0.5);
+    if (bossLine.height > bossBoxH - 8) {
+      bossLine.scale.set((bossBoxH - 8) / bossLine.height);
+    }
     this.sidebarLayer.addChild(bossLine);
-    y += stageH + 10;
+    y += stageH + 12;
 
     // 2. 2×2 玄铁铆钉数值卡
     const sw = (pw - 8) * 0.5;
@@ -1258,7 +1890,7 @@ export class BattleScene extends Container {
     }
 
     // 道具骰槽（含原版 `emptyGem` 像素图标）
-    const rHeadY = y + 40 + cSlotH + 8;
+    const rHeadY = y + 40 + cSlotH + 12;
     const rHead = makeText('道具骰', 17, 0xe6d6ae, { bold: true });
     rHead.position.set(px + 12, rHeadY);
     const rCnt = makeText(run.bag !== null ? '1 / 1' : '0 / 1', 14, 0x91a4ad);
@@ -1388,7 +2020,7 @@ export class BattleScene extends Container {
     this.sidebarLayer.addChild(detailBtn, guideBtn);
   }
 
-  /** 1:1 复刻 v14.2 顶部战场贴顶玄铁血条 + 右上像素齿轮设置钮（支持命中瞬间扣血残影与血条震动） */
+  /** 顶部战场贴顶玄铁血条（精准对齐主角与妖魔正上方 + 血条上展示角色流派特性）+ 右上像素齿轮设置钮 */
   private buildArenaHud(): void {
     const a = ZONES.arena;
     const b = this.engine.battle;
@@ -1398,35 +2030,45 @@ export class BattleScene extends Container {
     const dispEnemyHp = this.hudEnemyHpOverride ?? b.enemyHP;
     const maxEnemyHp = Math.max(1, b.enemyMaxHP);
 
+    // 主角中心位于 x = 282 + 93*(1338/500) = 531；pX = a.x + 76 = 358, pW = 346 => 中心恰为 531，与右侧妖王血条(346)完全对称！
+    const pW = 346;
+    const pH = 64;
+    const pX = a.x + 76;
     const pBox = new Container();
-    pBox.position.set(a.x + 28, a.y + 14);
+    pBox.position.set(pX, a.y + 12);
     const hG = new Graphics();
-    drawStonePanel(hG, 0, 0, 290, 58, { fill: 0x121b21, border: 0x697c85, alpha: 0.92 });
-    drawHalfHpBars(hG, 14, 32, 262, 14, dispPlayerHp, b.maxHpHalf, 0x42ca9b);
+    drawStonePanel(hG, 0, 0, pW, pH, { fill: 0x121b21, border: 0x697c85, alpha: 0.92 });
+    drawHalfHpBars(hG, 14, 37, pW - 28, 15, dispPlayerHp, b.maxHpHalf, 0x42ca9b);
     pBox.addChild(hG);
 
-    const hName = makeText(ch.name, 19, 0xfff0c9, { bold: true });
-    hName.position.set(14, 5);
+    const hName = makeText(ch.name, 18.5, 0xfff0c9, { bold: true });
+    hName.position.set(14, 7);
+    const passiveTag = HERO_PASSIVE_SHORT[ch.id] ?? ch.styleTag;
+    const hPassive = makeText(`· ${passiveTag}`, 12.5, 0x99dbc6, { bold: true });
+    hPassive.position.set(14 + hName.width + 8, 11.5);
     const hVal = makeText(`${fmtHp(dispPlayerHp)} / ${fmtHp(b.maxHpHalf)}`, 18, PALETTE.goldBright, { bold: true });
     hVal.anchor.set(1, 0);
-    hVal.position.set(276, 6);
-    pBox.addChild(hName, hVal);
+    hVal.position.set(pW - 14, 7);
+    const maxPassiveW = Math.max(60, hVal.x - hVal.width - 10 - hPassive.x);
+    if (hPassive.width > maxPassiveW) hPassive.scale.set(maxPassiveW / hPassive.width);
+    pBox.addChild(hName, hPassive, hVal);
     this.playerHpBox = pBox;
     this.arenaHudLayer.addChild(pBox);
 
     const eW = 346;
+    const eH = 64;
     const eX = a.x + a.w - eW - 76;
     const eBox = new Container();
-    eBox.position.set(eX, a.y + 14);
+    eBox.position.set(eX, a.y + 12);
     const eG = new Graphics();
-    drawStonePanel(eG, 0, 0, eW, 58, {
+    drawStonePanel(eG, 0, 0, eW, eH, {
       fill: 0x121b21,
       border: st.boss ? PALETTE.crimson : 0x697c85,
       alpha: 0.92,
     });
     const ratio = Math.max(0, Math.min(1, dispEnemyHp / maxEnemyHp));
-    eG.rect(14, 32, eW - 28, 14).fill({ color: 0x202c34 });
-    eG.rect(14, 32, eW - 28, 14).stroke({ color: 0x050a0e, width: 2 });
+    eG.rect(14, 37, eW - 28, 15).fill({ color: 0x202c34 });
+    eG.rect(14, 37, eW - 28, 15).stroke({ color: 0x050a0e, width: 2 });
     eBox.addChild(eG);
 
     // 扣血残影层（技能打到怪物瞬间，被削掉的一段先亮金白闪光再急速回缩）
@@ -1436,30 +2078,30 @@ export class BattleScene extends Container {
       const innerW = eW - 30;
       const sx = 15 + innerW * ratio;
       const tw = Math.max(0, innerW * (trailRatio - ratio));
-      if (tw > 0.5) trailG.rect(sx, 33, tw, 12).fill({ color: 0xfff1c4, alpha: 0.92 });
+      if (tw > 0.5) trailG.rect(sx, 38, tw, 13).fill({ color: 0xfff1c4, alpha: 0.92 });
     }
     this.enemyHpTrailGfx = trailG;
     eBox.addChild(trailG);
 
     const fillG = new Graphics();
     if (ratio > 0) {
-      fillG.rect(15, 33, (eW - 30) * ratio, 12).fill({ color: 0xdc4941 });
-      fillG.rect(15, 33, (eW - 30) * ratio, 3).fill({ color: 0xffae69 });
-      fillG.rect(15, 42, (eW - 30) * ratio, 3).fill({ color: 0x8a2630 });
+      fillG.rect(15, 38, (eW - 30) * ratio, 13).fill({ color: 0xdc4941 });
+      fillG.rect(15, 38, (eW - 30) * ratio, 3).fill({ color: 0xffae69 });
+      fillG.rect(15, 48, (eW - 30) * ratio, 3).fill({ color: 0x8a2630 });
     }
     eBox.addChild(fillG);
 
     // 命中高光闪烁罩（默认透明，受击瞬间一闪）
     const flashG = new Graphics();
-    flashG.rect(0, 0, eW, 58).fill({ color: 0xffe4a8, alpha: 0.48 });
+    flashG.rect(0, 0, eW, eH).fill({ color: 0xffe4a8, alpha: 0.48 });
     flashG.alpha = 0;
     this.enemyHpFlashGfx = flashG;
 
-    const eName = makeText(st.finalBoss ? `${st.name}·终极鬼王` : st.boss ? `${st.name}·BOSS` : st.name, 19, st.boss ? 0xffae78 : 0xfff0c9, { bold: true });
-    eName.position.set(14, 5);
+    const eName = makeText(st.finalBoss ? `${st.name}·终极鬼王` : st.boss ? `${st.name}·BOSS` : st.name, 18.5, st.boss ? 0xffae78 : 0xfff0c9, { bold: true });
+    eName.position.set(14, 7);
     const eVal = makeText(`${dispEnemyHp} / ${b.enemyMaxHP}`, 18, PALETTE.goldBright, { bold: true });
     eVal.anchor.set(1, 0);
-    eVal.position.set(eW - 14, 6);
+    eVal.position.set(eW - 14, 7);
     eBox.addChild(eName, eVal, flashG);
     this.enemyHpBox = eBox;
     this.arenaHudLayer.addChild(eBox);
@@ -1468,7 +2110,7 @@ export class BattleScene extends Container {
       // BOSS 血条正前方微微发光的「！」按钮：点击随时重开本局妖王 Debuff 图文说明弹窗
       const bSize = 46;
       const bX = eX - bSize - 10;
-      const bY = a.y + 20;
+      const bY = a.y + 19;
       const bossBtn = new Container();
       bossBtn.position.set(bX, bY);
 
@@ -1585,10 +2227,20 @@ export class BattleScene extends Container {
       this.tableLayer.addChild(sTag, sVal);
     }
 
-    // 2. 5 个 112×112 玄铁出骰槽
+    // 2. 5 个 112×112 玄铁出骰槽（底框常驻渲染，骰子落槽/化灰消散时槽框纹丝不动、绝不闪烁突现）
     const selectedList = this.engine.selectedDice();
     for (let i = 0; i < 5; i++) {
       const slot = this.castSlotRect(i);
+      const eg = new Graphics();
+      drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
+      eg.rect(slot.x + 7, slot.y + 7, 14, 3).fill({ color: 0x9c8356 });
+      eg.rect(slot.x + 7, slot.y + 7, 3, 14).fill({ color: 0x9c8356 });
+      eg.rect(slot.x + slot.size - 21, slot.y + slot.size - 10, 14, 3).fill({ color: 0x9c8356 });
+      eg.rect(slot.x + slot.size - 10, slot.y + slot.size - 21, 3, 14).fill({ color: 0x9c8356 });
+      eg.rect(slot.cx - 6, slot.cy - 6, 12, 12).fill({ color: 0x6e6045 });
+      eg.rect(slot.cx - 3, slot.cy - 3, 6, 6).fill({ color: 0xa89062 });
+      this.tableLayer.addChild(eg);
+
       const die = selectedList[i];
       if (die) {
         const node = this.createDieNode(die, slot.size, true, i, false);
@@ -1608,16 +2260,6 @@ export class BattleScene extends Container {
             node.scale.set(lerp(0.78, 1, e));
           });
         }
-      } else {
-        const eg = new Graphics();
-        drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
-        eg.rect(slot.x + 7, slot.y + 7, 14, 3).fill({ color: 0x9c8356 });
-        eg.rect(slot.x + 7, slot.y + 7, 3, 14).fill({ color: 0x9c8356 });
-        eg.rect(slot.x + slot.size - 21, slot.y + slot.size - 10, 14, 3).fill({ color: 0x9c8356 });
-        eg.rect(slot.x + slot.size - 10, slot.y + slot.size - 21, 3, 14).fill({ color: 0x9c8356 });
-        eg.rect(slot.cx - 6, slot.cy - 6, 12, 12).fill({ color: 0x6e6045 });
-        eg.rect(slot.cx - 3, slot.cy - 3, 6, 6).fill({ color: 0xa89062 });
-        this.tableLayer.addChild(eg);
       }
 
       // 拖拽悬停金框高亮
@@ -1666,6 +2308,12 @@ export class BattleScene extends Container {
     this.holdPulseGfx = new Graphics();
     for (let i = 0; i < 3; i++) {
       const slot = this.holdSlotRect(i);
+      // 存骰槽底框常驻渲染，骰子化灰消散后自然露出原槽，绝不突兀消失重现
+      const eg = new Graphics();
+      drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
+      eg.rect(slot.cx - 5, slot.cy - 5, 10, 10).fill({ color: 0x6e6045 });
+      this.tableLayer.addChild(eg);
+
       const die = b.keep[i];
       const showDie = die && !this.hiddenDieIds.has(die.id);
       if (showDie) {
@@ -1676,10 +2324,6 @@ export class BattleScene extends Container {
         this.tableLayer.addChild(node);
         this.holdDiceNodes.push({ dieId: die.id, node, cx: slot.cx, cy: slot.cy });
       } else {
-        const eg = new Graphics();
-        drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
-        eg.rect(slot.cx - 5, slot.cy - 5, 10, 10).fill({ color: 0x6e6045 });
-        this.tableLayer.addChild(eg);
         this.holdPulseGfx.rect(slot.x - 2, slot.y - 2, slot.size + 4, slot.size + 4).stroke({ color: 0xf2cb6d, width: 3 });
       }
     }
@@ -2785,102 +3429,278 @@ export class BattleScene extends Container {
     this.noteOverride = null;
   }
 
-  /** 1:1 复刻 v14.2 `stageClearCurtain()`：过关全屏黑幕 + 金钱袋逐点跳涨 + 18 颗金星！ */
-  private async playStageClearCurtain(coinsBefore: number): Promise<void> {
+  /** 将盘面所有可见骰子（出骰区 / 存骰区 / 八卦新骰盘）逐波去色灰化、剥蚀裂纹并化作上升飞灰消散 */
+  private setAshColorMatrix(cm: ColorMatrixFilter, p: number): void {
+    const s = clamp01(p * 1.55); // 快速褪去五行彩光变为冷灰烬色
+    const b = lerp(1, 0.56, clamp01(p));
+    const inv = 1 - s;
+    const r = 0.299 * s;
+    const g = 0.587 * s;
+    const bl = 0.114 * s;
+    cm.matrix = [
+      (r + inv) * b, g * b, bl * b, 0, 0,
+      r * b, (g + inv) * b, bl * b, 0, 0,
+      r * b, g * b, (bl + inv) * b, 0, 0,
+      0, 0, 0, 1, 0,
+    ];
+  }
+
+  private drawAshErosionOverlay(ov: Graphics, p: number, seed: number): void {
+    ov.clear();
+    if (p < 0.12) return;
+    const q = clamp01((p - 0.12) / 0.88);
+    // 顶部向右蔓延的灰烬剥蚀缺口与冷灰裂纹
+    const specks = Math.floor(8 + q * 22);
+    for (let i = 0; i < specks; i++) {
+      const h1 = Math.sin((seed + i * 17) * 12.9898) * 43758.5453;
+      const h2 = Math.sin((seed + i * 31) * 78.233) * 43758.5453;
+      const fx = h1 - Math.floor(h1);
+      const fy = h2 - Math.floor(h2);
+      // 优先从右上角向左下蔓延风化
+      const threshold = (1 - fx) * 0.45 + fy * 0.55;
+      if (threshold > q * 1.18) continue;
+      const rx = (fx - 0.5) * 86;
+      const ry = (fy - 0.5) * 86;
+      const sz = 4 + ((i * 7 + seed) % 6);
+      const col = i % 3 === 0 ? 0x1a2229 : i % 3 === 1 ? 0x5c636b : 0xb8c0c8;
+      ov.rect(rx, ry, sz, sz).fill({ color: col, alpha: 0.55 + q * 0.35 });
+    }
+  }
+
+  private async disintegrateVisibleDiceToAsh(): Promise<void> {
+    const allItems = [...this.castDiceNodes, ...this.holdDiceNodes, ...this.freshDiceNodes];
+    if (this.activeBreakdownBar && !this.activeBreakdownBar.destroyed) {
+      const hb = this.activeBreakdownBar;
+      void animateMs(260, (q) => {
+        if (!hb.destroyed) hb.alpha = 1 - q;
+      });
+    }
+    if (!allItems.length) return;
+
+    soundEngine.sound(460, 0.42, 0.045, 0.38, 0.04, 'noise');
+    soundEngine.sound(1120, 0.36, 0.025, 0.65, 0.09, 'noise');
+
+    await Promise.all(
+      allItems.map(
+        (item, idx) =>
+          new Promise<void>((resolve) => {
+            window.setTimeout(() => {
+              const node = item.node;
+              if (node.destroyed) {
+                resolve();
+                return;
+              }
+              const resin = node.getChildByLabel('resin') as Sprite | null;
+              if (!resin) {
+                // 源槽「✓ 已选」半透明占格同步悄然淡去
+                const startAlpha = node.alpha;
+                void animateMs(340, (q) => {
+                  if (!node.destroyed) node.alpha = lerp(startAlpha, 0, easeOutQuad(q));
+                }).then(resolve);
+                return;
+              }
+
+              // 关闭残留高亮框与点数光晕
+              const shine = node.getChildByLabel('shine');
+              const elRing = node.getChildByLabel('elRing');
+              if (shine) shine.visible = false;
+              if (elRing) elRing.visible = false;
+
+              const cm = new ColorMatrixFilter();
+              node.filters = [cm];
+              const ov = new Graphics();
+              node.addChild(ov);
+
+              const baseX = node.x;
+              const baseY = node.y;
+              const seed = this.dieAnimSeed(item.dieId);
+              let lastBurstStep = -1;
+
+              void animateMs(720, (rawQ) => {
+                if (node.destroyed) return;
+                const p = easeInOutQuad(rawQ);
+                this.setAshColorMatrix(cm, rawQ);
+                this.drawAshErosionOverlay(ov, rawQ, seed);
+
+                // 化灰风化震颤 + 轻烟微升微缩
+                const jitter = rawQ > 0.15 && rawQ < 0.85 ? (Math.sin(rawQ * 58 + seed) * 1.4 * (1 - rawQ)) : 0;
+                node.position.set(baseX + p * 14 + jitter, baseY - p * 20);
+                node.scale.set(lerp(1, 0.84, rawQ * rawQ));
+                node.alpha = rawQ < 0.24 ? 1 : lerp(1, 0, easeInQuad((rawQ - 0.24) / 0.76));
+
+                const step = Math.floor(rawQ * 6);
+                if (step > lastBurstStep && step <= 5) {
+                  lastBurstStep = step;
+                  this.spawnAshDust(baseX + p * 10, baseY - p * 12, step >= 4 ? 7 : 5, 34);
+                }
+              }).then(() => {
+                if (!node.destroyed) {
+                  node.alpha = 0;
+                  node.visible = false;
+                  node.filters = [];
+                }
+                resolve();
+              });
+            }, idx * 38);
+          }),
+      ),
+    );
+  }
+
+  /** 小关过关专属：仅覆盖上方对战区（ZONES.arena）的半透明黑幕 + 买点跳涨，下方盘面保持可见以呈现骰子化灰动画 */
+  private async playArenaOnlyClearCurtain(coinsBefore: number, goShop: boolean): Promise<void> {
     const r = this.engine.battle.receipt;
     if (!r) return;
     const st = this.engine.currentStage();
-    const nxt = stageAt(this.engine.battle.index + 1, this.engine.run.realm);
+    const run = this.engine.run;
+    const nxt = stageAt(this.engine.battle.index + 1, run.realm);
     const gained = r.base + r.bonus + (r.bossBonus || 0);
-    const nextNote = st.stageNum === CLEAR_STAGE
-      ? '八重秘境尽破 · 问道圆满！'
-      : nxt.sceneId !== st.sceneId
-        ? `将入新境 · ${nxt.sceneName}`
-        : '';
+    const nextNote = nxt.sceneId !== st.sceneId ? `将入新境 · ${nxt.sceneName}` : '';
 
     this.curtainLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    const a = ZONES.arena;
+    const cx = a.x + a.w * 0.5;
+    const cy = a.y + a.h * 0.5;
+
     const root = new Container();
     const bg = new Graphics();
-    bg.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x040a11, alpha: 0.95 });
-    const cx = STAGE_W * 0.5;
-    const cy = STAGE_H * 0.5;
-    bg.rect(cx - 210, cy - 128, 420, 3).fill({ color: 0xe6b458, alpha: 0.85 });
-    bg.rect(cx - 210, cy + 128, 420, 3).fill({ color: 0xe6b458, alpha: 0.85 });
+    bg.rect(a.x, a.y, a.w, a.h).fill({ color: 0x050a11, alpha: 0.9 });
+    // 上下金线饰边与底部对战区分割辉线
+    bg.rect(cx - 250, a.y + 42, 500, 2).fill({ color: 0xe6b458, alpha: 0.75 });
+    bg.rect(cx - 250, a.y + a.h - 46, 500, 2).fill({ color: 0xe6b458, alpha: 0.55 });
+    bg.rect(a.x, a.y + a.h - 3, a.w, 3).fill({ color: 0x8a754c, alpha: 0.85 });
+    bg.eventMode = 'static';
+    bg.cursor = 'pointer';
     root.addChild(bg);
 
-    const title = makeText(
-      st.stageNum === CLEAR_STAGE ? '问道圆满 · 试炼通关' : `第 ${st.stageNum} 局 · 驱邪成功`,
-      38,
-      0xffe6a1,
-      { bold: true, stroke: 0x452312 },
-    );
+    const title = makeText(`第 ${st.stageNum} 局 · 驱邪破阵`, 34, 0xffe6a1, { bold: true, stroke: 0x3b1e0e });
     title.anchor.set(0.5);
-    title.position.set(cx, cy - 84);
-    const sub = makeText(`成功驱除 ${st.name}${nextNote ? `  ·  ${nextNote}` : ''}`, 19, 0x9bc4bc);
-    sub.anchor.set(0.5);
-    sub.position.set(cx, cy - 38);
+    title.position.set(cx, a.y + 84);
 
-    // 金色铜钱袋面板
+    const sub = makeText(`已驱除 ${st.name}${nextNote ? `  ·  ${nextNote}` : ''}`, 17.5, 0x9ec8be, { bold: true });
+    sub.anchor.set(0.5);
+    sub.position.set(cx, a.y + 124);
+
+    // 居中赏金与调息横幅
     const purse = new Container();
-    purse.position.set(cx, cy + 22);
+    purse.position.set(cx, cy + 16);
     const pg = new Graphics();
-    drawStonePanel(pg, -152, -38, 304, 76, { fill: 0x162027, border: 0xe6b458 });
+    drawStonePanel(pg, -280, -40, 560, 80, { fill: 0x131d24, border: 0xd9aa52, alpha: 0.95 });
+    pg.rect(-12, -24, 1.5, 48).fill({ color: 0x3d515c });
     const coinSp = new Sprite(this.textures.bagua.coin);
     coinSp.anchor.set(0.5);
-    coinSp.scale.set(1.7);
-    coinSp.position.set(-104, 0);
+    coinSp.scale.set(1.65);
+    coinSp.position.set(-228, 0);
     const numSp = new Sprite(
-      getChunkyTexture(String(coinsBefore), { scale: 4, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b' }),
+      getChunkyTexture(String(coinsBefore), { scale: 3.5, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b' }),
     );
     numSp.anchor.set(1, 0.5);
-    numSp.position.set(22, 0);
+    numSp.position.set(-108, 0);
     const gainSp = new Sprite(
-      getChunkyTexture(`+${gained}`, { scale: 3, outline: '#0c3526', top: '#e4fff0', mid: '#7cf2bb', bot: '#2ea67a' }),
+      getChunkyTexture(`+${gained}`, { scale: 2.8, outline: '#0c3526', top: '#e4fff0', mid: '#7cf2bb', bot: '#2ea67a' }),
     );
     gainSp.anchor.set(0, 0.5);
-    gainSp.position.set(40, 0);
-    purse.addChild(pg, coinSp, numSp, gainSp);
+    gainSp.position.set(-94, 0);
 
-    const parts = [
+    const rewardParts = [
       `过关 +${r.base}`,
-      r.bonus ? `余血奖励 +${r.bonus}` : '',
-      r.bossBonus ? `鬼王悬赏 +${r.bossBonus}` : '',
-    ].filter(Boolean).join('     ');
-    const partTxt = makeText(parts, 18, 0xd6e4dc, { bold: true });
-    partTxt.anchor.set(0.5);
-    partTxt.position.set(cx, cy + 88);
+      r.bonus ? `余血 +${r.bonus}` : '',
+    ].filter(Boolean).join('   ·   ');
+    const rLine1 = makeText(rewardParts, 16, 0xefe0ba, { bold: true });
+    rLine1.position.set(12, -22);
+    const rLine2 = makeText(`战后调息：气血 ${fmtHp(r.nextHpHalf)} / ${fmtHp(run.maxHpHalf)}`, 14.5, 0x89d6b8);
+    rLine2.position.set(12, 6);
+    purse.addChild(pg, coinSp, numSp, gainSp, rLine1, rLine2);
 
-    root.addChild(title, sub, purse, partTxt);
+    const hint = makeText(
+      `${goShop ? '即将自动前往山门黑市…' : '即将自动进入下一关…'}   （点击对战区可立即跳过）`,
+      14.5,
+      0xc7ba99,
+    );
+    hint.anchor.set(0.5);
+    hint.position.set(cx, a.y + a.h - 24);
+
+    root.addChild(title, sub, purse, hint);
     root.alpha = 0;
     this.curtainLayer.addChild(root);
 
-    await animateMs(220, (q) => { root.alpha = q; });
-    await delay(140);
+    let skipped = false;
+    let skipResolver: (() => void) | null = null;
+    bg.on('pointerup', () => {
+      skipped = true;
+      soundEngine.tick(2);
+      if (skipResolver) {
+        const fn = skipResolver;
+        skipResolver = null;
+        fn();
+      }
+    });
+    const waitInterruptible = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (skipped) { resolve(); return; }
+        const id = window.setTimeout(() => {
+          skipResolver = null;
+          resolve();
+        }, ms);
+        skipResolver = () => {
+          window.clearTimeout(id);
+          resolve();
+        };
+      });
+
+    await animateMs(200, (q) => { if (!root.destroyed) root.alpha = skipped ? 1 : q; });
+    await waitInterruptible(110);
 
     const steps = Math.max(1, gained);
-    const stepMs = Math.max(36, Math.floor(340 / steps));
+    const stepMs = Math.max(32, Math.floor(320 / steps));
     for (let i = 1; i <= steps; i++) {
+      if (skipped) break;
       numSp.texture = getChunkyTexture(String(coinsBefore + i), {
-        scale: 4, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b',
+        scale: 3.5, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b',
       });
+      if (this.moneyValueText && !this.moneyValueText.destroyed) {
+        this.moneyValueText.text = String(coinsBefore + i);
+      }
       if (i === 1 || i === steps || i % 2 === 0) {
-        numSp.scale.set(1.22);
-        this.addSpring(numSp, 0.14, (q) => { numSp.scale.set(lerp(1.22, 1.0, q)); });
+        numSp.scale.set(1.18);
+        this.addSpring(numSp, 0.13, (q) => { numSp.scale.set(lerp(1.18, 1.0, q)); });
         soundEngine.tick(Math.min(7, i), true);
       }
-      await delay(stepMs);
+      await waitInterruptible(stepMs);
     }
 
-    this.addSpring(purse, 0.24, (q) => {
-      const sc = q < 0.35 ? lerp(1, 1.12, q / 0.35) : lerp(1.12, 1, (q - 0.35) / 0.65);
-      purse.scale.set(sc);
-    });
-    this.spawnStars(cx, cy + 22, 0xffd966, 20);
-    soundEngine.sample('charm', 0.38, 1.15);
-    await delay(460);
+    if (!numSp.destroyed) {
+      numSp.texture = getChunkyTexture(String(coinsBefore + gained), {
+        scale: 3.5, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b',
+      });
+    }
+    if (this.moneyValueText && !this.moneyValueText.destroyed) {
+      this.moneyValueText.text = String(run.coins);
+    }
 
-    await animateMs(200, (q) => { root.alpha = 1 - q; });
-    this.curtainLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    if (!skipped) {
+      this.addSpring(purse, 0.22, (q) => {
+        const sc = q < 0.35 ? lerp(1, 1.08, q / 0.35) : lerp(1.08, 1, (q - 0.35) / 0.65);
+        purse.scale.set(sc);
+      });
+      this.spawnStars(cx - 120, cy + 16, 0xffd966, 16);
+      soundEngine.sample('charm', 0.34, 1.15);
+      await waitInterruptible(620);
+    }
+
+    if (goShop) {
+      await animateMs(skipped ? 90 : 180, (q) => { if (!root.destroyed) root.alpha = 1 - q; });
+      this.curtainLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    } else {
+      // 直接进下一小关：先隐去文字与赏金栏、保持对战区纯黑幕衔接，由下一关的 triggerArenaFadeIn / triggerRealmCurtain 丝滑渐显新妖！
+      await animateMs(skipped ? 80 : 150, (q) => {
+        const a1 = 1 - q;
+        if (!title.destroyed) title.alpha = a1;
+        if (!sub.destroyed) sub.alpha = a1;
+        if (!purse.destroyed) purse.alpha = a1;
+        if (!hint.destroyed) hint.alpha = a1;
+      });
+    }
   }
 
   /**
@@ -2972,6 +3792,7 @@ export class BattleScene extends Container {
     const segP = hb.getChildByLabel('seg0') as Container;
     const segE = hb.getChildByLabel('seg1') as Container;
     const segC = hb.getChildByLabel('seg2') as Container;
+    this.activeBreakdownBar = hb;
     this.tableLayer.addChild(hb);
 
     const lightSeg = (seg: Container, col: number) => {
@@ -3323,20 +4144,39 @@ export class BattleScene extends Container {
     this.finalFlame.target = 0;
     soundEngine.stopFireLoop();
 
-    // 7. 未结束则播「未选新骰高抛弧线飞回存骰槽」(`collectKeep`)；过关则播「黑幕买点跳涨过幕」(`stageClearCurtain`)！
+    // 7. 未结束则播「未选新骰高抛弧线飞回存骰槽」(`collectKeep`)；
+    //    普通小关过关：仅对战区降黑幕 + 下方可见骰子化灰消散，零弹窗直接衔接下一关或黑市；
+    //    BOSS 战 / 终极鬼王 / 落败：骰子化灰消散后进入全屏透明黑幕图表化结算页！
     if (!outcome.enemyKilled && !outcome.playerLost) {
       await this.collectKeepAnimated(prevKeepPositions);
     } else if (outcome.enemyKilled) {
+      const isBossOrFinal = stBefore.boss || stBefore.finalBoss || stBefore.stageNum === CLEAR_STAGE;
       soundEngine.sample('charm', 0.32, 0.75);
       soundEngine.sound(900, 0.14, 0.05, 0.82, 0, 'noise');
-      await this.playStageClearCurtain(coinsBeforeCast);
-      this.modal = 'result';
+      if (isBossOrFinal) {
+        await this.disintegrateVisibleDiceToAsh();
+        this.modal = 'result';
+      } else {
+        const goShop = this.engine.shouldOpenShopAfterClear();
+        await Promise.all([
+          this.disintegrateVisibleDiceToAsh(),
+          this.playArenaOnlyClearCurtain(coinsBeforeCast, goShop),
+        ]);
+        if (goShop) {
+          this.engine.openShop();
+          this.modal = 'shop';
+        } else {
+          this.advanceStageWithCurtain();
+        }
+      }
     } else {
       soundEngine.sound(128, 0.46, 0.13, 0.21);
       soundEngine.sound(220, 0.17, 0.19, 0.45, 0.07, 'noise');
+      await this.disintegrateVisibleDiceToAsh();
       this.modal = 'result';
     }
     } finally {
+      this.curtainLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
       this.arenaEngine.action = null;
       this.arenaEngine.still = null;
       this.hudEnemyHpOverride = null;
@@ -3438,7 +4278,7 @@ export class BattleScene extends Container {
           const tw = Math.max(0, innerW * (curTrail - toRatio));
           if (tw > 0.5) {
             const col = q < 0.22 ? 0xfff7d6 : 0xffaa52;
-            trailG.rect(sx, 33, tw, 12).fill({ color: col, alpha: 0.94 * (1 - drainP * 0.25) });
+            trailG.rect(sx, 38, tw, 13).fill({ color: col, alpha: 0.94 * (1 - drainP * 0.25) });
           }
         }
       }

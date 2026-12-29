@@ -1,4 +1,4 @@
-import { Container, Graphics, Sprite } from 'pixi.js';
+import { Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import type { CastOutcome, GameEngine } from '../core/engine';
 import type { GameTextures } from './assets';
 import { dieKey } from './assets';
@@ -24,8 +24,11 @@ import {
   isCharmAscended,
   nextCharmSlotCost,
   nextSlotCost,
+  powerOf,
   runPool,
   sellValue,
+  spellNameFor,
+  stageAt,
   transformDice,
 } from '../core/rules';
 import { getCharacter } from '../core/characters';
@@ -34,7 +37,7 @@ import { saveProfile } from '../core/save';
 import type { BossAffixDef, Die, ElementType } from '../core/types';
 import { STAGE_H, STAGE_W, ZONES } from './layout';
 import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
-import { getChunkyTexture } from './pixelArt';
+import { FINAL_TIERS, getChunkyTexture } from './pixelArt';
 import { soundEngine } from '../audio/sound';
 
 export type BattleModalType =
@@ -68,6 +71,7 @@ export interface ShopInspectTarget {
 export interface ModalHost {
   engine: GameEngine;
   textures: GameTextures;
+  heroPortraitTexture: Texture;
   lastCast: CastOutcome | null;
   detailsTab: DetailsTab;
   shopRefTab: ShopRefTab;
@@ -353,6 +357,11 @@ export function renderBattleModal(layer: Container, modal: BattleModalType, host
     return;
   }
 
+  if (modal === 'result') {
+    buildResultModal(layer, host);
+    return;
+  }
+
   const mask = new Graphics();
   mask.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x05090d, alpha: 0.82 });
   mask.eventMode = 'static';
@@ -380,7 +389,6 @@ export function renderBattleModal(layer: Container, modal: BattleModalType, host
   else if (modal === 'low_pool') buildLowPoolModal(layer, host);
   else if (modal === 'tutorial') buildTutorialModal(layer, host);
   else if (modal === 'settings') buildSettingsModal(layer, host);
-  else if (modal === 'result') buildResultModal(layer, host);
   else if (modal === 'relic_cast') buildRelicCastModal(layer, host);
   else if (modal === 'refine_pick') buildRefinePickModal(layer, host);
 }
@@ -2994,65 +3002,331 @@ function buildResultModal(layer: Container, host: ModalHost): void {
   const b = host.engine.battle;
   const run = host.engine.run;
   const st = host.engine.currentStage();
+  const diff = getDifficulty(run.realm);
+  const nxt = stageAt(b.index + 1, run.realm);
   const won = b.phase === 'cleared';
   const isMainClear = won && st.stageNum === CLEAR_STAGE;
   const isGodhood = isMainClear && run.realm === 3;
   const ch = getCharacter(run.characterId);
+  const evo = ch.evolutions[run.realm] ?? ch.evolutions[0];
+  const cx = STAGE_W * 0.5;
+  const accent = isGodhood ? PALETTE.goldBright : won ? PALETTE.goldBright : PALETTE.crimson;
+  const subAccent = isGodhood ? 0xd8a8ff : won ? PALETTE.jade : 0xff8a7a;
 
-  const mw = 680;
-  const mh = isMainClear ? 420 : 340;
-  const mx = (STAGE_W - mw) * 0.5;
-  const my = (STAGE_H - mh) * 0.5;
+  // 1. 整屏极简透明黑幕（无厚重边框与层叠卡片框，直接以游戏美术资产呈现）
+  const curtain = new Graphics();
+  curtain.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x04080e, alpha: 0.82 });
+  // 上下微光氛围细线
+  curtain.rect(0, 0, STAGE_W, 3).fill({ color: accent, alpha: 0.45 });
+  curtain.rect(0, STAGE_H - 3, STAGE_W, 3).fill({ color: accent, alpha: 0.3 });
+  curtain.eventMode = 'static';
+  layer.addChild(curtain);
 
-  const box = new Graphics();
-  drawStonePanel(box, mx, my, mw, mh, {
-    fill: isGodhood ? 0x1e1928 : PALETTE.ironBg,
-    border: isGodhood ? PALETTE.goldBright : won ? PALETTE.jade : PALETTE.crimson,
-  });
-  box.eventMode = 'static';
-  layer.addChild(box);
+  // 读取本战出牌记录，提取「巅峰一手」与「最后一手」供真实像素数字 & 像素骰面展示
+  const battleHands = b.used > 0 ? host.engine.handHistory.slice(-b.used) : [];
+  const totalDmg = b.damage;
+  let bestHand = battleHands[0] ?? null;
+  for (const h of battleHands) {
+    if (!bestHand || h.score.total > bestHand.score.total) bestHand = h;
+  }
+  const battleBest = bestHand ? bestHand.score.total : Math.max(0, totalDmg);
+  const bestTier = powerOf(battleBest);
+  const tierCfg = FINAL_TIERS[bestTier] || FINAL_TIERS[0];
+  const bestSpell = bestHand ? spellNameFor(run.characterId, bestTier) : '—';
+  const totalGained = b.receipt ? b.receipt.base + b.receipt.bonus + (b.receipt.bossBonus || 0) : 0;
+  const postHpHalf = won && b.receipt ? b.receipt.nextHpHalf : b.hpHalf;
+
+  // 2. 顶部大标题区（通透大气，极简金线）
+  const eyebrowStr = won
+    ? `第 ${st.stageNum} 关 · ${st.sceneName} · ${diff.name}${st.finalBoss ? ' · 终极鬼王伏诛' : st.boss ? ' · 镇境妖王伏诛' : ''}`
+    : `第 ${st.stageNum} 关 · ${st.sceneName} · ${diff.name} · 试炼暂歇`;
+  const eyebrow = makeText(eyebrowStr, 15.5, subAccent, { bold: true });
+  eyebrow.anchor.set(0.5);
+  eyebrow.position.set(cx, 48);
+  layer.addChild(eyebrow);
 
   const heading = isGodhood
-    ? `👑 渡劫成神 · ${ch.name} 化神飞升！`
+    ? `渡劫成神 · ${ch.name} 化神飞升`
     : isMainClear
-      ? '🏆 问道圆满 · 第 40 关终极通关！'
+      ? '问道圆满 · 终极鬼王伏诛'
       : won
-        ? `第 ${st.stageNum} 关 · 驱邪成功`
-        : `第 ${st.stageNum} 关 · 力竭落败`;
+        ? `破境斩魔 · ${st.name} 伏诛`
+        : '道陨山门 · 力竭落败';
+  const titleTxt = makeText(heading, 44, accent, { bold: true, stroke: 0x160a05 });
+  titleTxt.anchor.set(0.5);
+  titleTxt.position.set(cx, 96);
+  layer.addChild(titleTxt);
 
-  const t = makeText(heading, 28, won ? PALETTE.goldBright : PALETTE.crimson, { bold: true });
-  t.anchor.set(0.5, 0);
-  t.position.set(STAGE_W * 0.5, my + 24);
-  layer.addChild(t);
+  const decoG = new Graphics();
+  const halfT = titleTxt.width * 0.5 + 26;
+  const wingLen = Math.min(220, Math.max(80, (STAGE_W - 220 - titleTxt.width) * 0.35));
+  decoG.rect(cx - halfT - wingLen, 95, wingLen, 2).fill({ color: accent, alpha: 0.55 });
+  decoG.rect(cx + halfT, 95, wingLen, 2).fill({ color: accent, alpha: 0.55 });
+  decoG.rect(cx - halfT - 7, 92, 6, 6).fill({ color: accent });
+  decoG.rect(cx + halfT + 1, 92, 6, 6).fill({ color: accent });
+  // 标题下极细横隔线 & 左右分区极细竖线（不套框！）
+  decoG.rect(140, 160, STAGE_W - 280, 1.5).fill({ color: accent, alpha: 0.22 });
+  decoG.rect(704, 194, 1.5, 482).fill({ color: 0xffffff, alpha: 0.14 });
+  layer.addChild(decoG);
 
-  const lines: string[] = [];
-  if (won && b.receipt) {
-    lines.push(`过关赏金 +${b.receipt.base}   ·   余血奖 +${b.receipt.bonus}${b.receipt.bossBonus ? `   ·   鬼王悬赏 +${b.receipt.bossBonus}` : ''}`);
-    lines.push(`战后调息：气血恢复至 ${fmtHp(b.receipt.nextHpHalf)} / ${fmtHp(run.maxHpHalf)}   ·   当前购买点 ${run.coins}`);
-    if (host.lastCast?.unlocks?.unlockedRealm !== undefined) {
-      lines.push(`✦ 破境解锁：【${ch.name} · ${getDifficulty(host.lastCast.unlocks.unlockedRealm).name}】境界已开启！`);
-    }
-    if (isMainClear) {
-      lines.push(`本轮单手最高伤害：${run.bestHit}  （第 41 关踏入无尽，60 关起指数级天劫墙）`);
-    }
-  } else {
-    lines.push(`本局累计造成伤害：${b.damage} / ${b.enemyMaxHP}，可满血重试本关或返回大厅。`);
+  const unlockRealm = host.lastCast?.unlocks?.unlockedRealm;
+  const subStr = unlockRealm !== undefined
+    ? `✦ 破境解锁：【${ch.name} · ${getDifficulty(unlockRealm).name}】境界已开启！`
+    : isMainClear
+      ? `八重秘境尽破 · 本轮单手峰值 ${run.bestHit.toLocaleString('en-US')}（第 41 关踏入无尽天劫）`
+      : won
+        ? `${nxt.sceneId !== st.sceneId ? `即将踏入下一幕 · 【${nxt.sceneName}】` : `下一战迎击 · 【${nxt.name}】`}`
+        : `可满血重战本关，或返回选角大厅重整阵容`;
+  const subTxt = makeText(subStr, 16, unlockRealm !== undefined ? 0xffe999 : 0xb8cdd4, { bold: unlockRealm !== undefined });
+  subTxt.anchor.set(0.5);
+  subTxt.position.set(cx, 138);
+  layer.addChild(subTxt);
+
+  // 3. 左侧舞台（centerX = 416）：主角实时高清待机动画 + 剩余血量条 + 真实符箓/法器美术图标
+  const heroCx = 416;
+  const portraitSp = new Sprite(host.heroPortraitTexture);
+  portraitSp.anchor.set(0.5);
+  portraitSp.position.set(heroCx, 344);
+  layer.addChild(portraitSp);
+
+  // 主角名号与境界
+  const nameTxt = makeText(`${ch.name} · ${evo.title}`, 23, 0xfff1cc, { bold: true, stroke: 0x0a1116 });
+  nameTxt.anchor.set(0.5);
+  nameTxt.position.set(heroCx, 532);
+  layer.addChild(nameTxt);
+
+  // 剩余血量（无外框，直接展示清晰像素血格！）
+  const hpW = 290;
+  const hpX = heroCx - hpW * 0.5;
+  const hpLbl = makeText('剩余气血', 15, 0x9fb5be, { bold: true });
+  hpLbl.position.set(hpX, 560);
+  const hpVal = makeText(`${fmtHp(postHpHalf)} / ${fmtHp(run.maxHpHalf)}`, 19, won ? 0x7df2c3 : 0xff857a, { bold: true });
+  hpVal.anchor.set(1, 0);
+  hpVal.position.set(hpX + hpW, 557);
+  const hpBarG = new Graphics();
+  drawHalfHpBars(hpBarG, hpX, 586, hpW, 16, postHpHalf, run.maxHpHalf, won ? 0x42ca9b : 0xdc4941);
+  layer.addChild(hpLbl, hpVal, hpBarG);
+
+  // 携行法宝实图（直接展示原版符箓卷轴 & 道具骰像素图，与血条保持充足留白，不套灰框）
+  const gearSprites: Array<{ sp: Sprite; label: string; col: number }> = [];
+  for (const cid of run.charms) {
+    const sp = new Sprite(host.textures.charms[cid]);
+    sp.anchor.set(0.5);
+    sp.scale.set(1.0);
+    gearSprites.push({ sp, label: CHARMS[cid]?.name.slice(0, 2) ?? '', col: 0xedd6a4 });
+  }
+  if (run.bag !== null) {
+    const rel = RELICS[run.bag];
+    const sp = new Sprite(host.textures.relics[rel.id]);
+    sp.anchor.set(0.5);
+    sp.scale.set(1.1);
+    gearSprites.push({ sp, label: rel.name, col: 0x8de8c8 });
+  }
+  if (gearSprites.length > 0) {
+    const stepG = 76;
+    const gStartX = heroCx - ((gearSprites.length - 1) * stepG) * 0.5;
+    gearSprites.forEach((item, idx) => {
+      const gx = gStartX + idx * stepG;
+      item.sp.position.set(gx, 650);
+      const gl = makeText(item.label, 12.5, item.col, { bold: true });
+      gl.anchor.set(0.5, 0);
+      gl.position.set(gx, 682);
+      layer.addChild(item.sp, gl);
+    });
   }
 
-  const body = makeText(lines.join('\n\n'), 17, PALETTE.textCream, { align: 'center', wordWrapWidth: mw - 64 });
-  body.anchor.set(0.5, 0);
-  body.position.set(STAGE_W * 0.5, my + 86);
-  layer.addChild(body);
+  // 4. 右侧舞台（x = 766 .. 1480）：游戏原版厚重像素大数字 + 打出那一手的 5 颗真实像素骰面 + 铜钱赏金（零框！）
+  const rx = 766;
 
-  const by = my + mh - 74;
+  // 4A. 巅峰一手伤害（直接采用战斗内 7 档像素大数字美术资产！）
+  const peakLbl = makeText('巅峰一手伤害', 17, 0xa8c0c8, { bold: true });
+  peakLbl.position.set(rx, 196);
+  layer.addChild(peakLbl);
+
+  if (bestHand) {
+    const spellTxt = makeText(`◆  ${bestSpell}  ◆`, 17, tierCfg.pFg, { bold: true });
+    spellTxt.position.set(rx + peakLbl.width + 18, 196);
+    layer.addChild(spellTxt);
+  }
+
+  const bestStr = battleBest.toLocaleString('en-US');
+  const peakScale = bestStr.length >= 7 ? 5 : 6.5;
+  const peakNumSp = new Sprite(
+    getChunkyTexture(bestStr, {
+      scale: peakScale,
+      gap: 1,
+      outline: tierCfg.out,
+      shadow: tierCfg.sh,
+      depth: 3,
+      top: tierCfg.top,
+      mid: tierCfg.mid,
+      bot: tierCfg.bot,
+    }),
+  );
+  peakNumSp.anchor.set(0, 0.5);
+  peakNumSp.position.set(rx - 4, 274);
+  layer.addChild(peakNumSp);
+
+  // 打出巅峰一手的 5 颗真实像素树脂骰面
+  if (bestHand && bestHand.dice.length > 0) {
+    const dieSize = 62;
+    const dieGap = 16;
+    const dieY = 368;
+    const dieShadowG = new Graphics();
+    layer.addChild(dieShadowG);
+
+    bestHand.dice.forEach((d, idx) => {
+      const dx = rx + idx * (dieSize + dieGap) + dieSize * 0.5;
+      const ec = ELEM_COLORS[d.el];
+      dieShadowG.rect(dx - 26, dieY - 22, 52, 54).fill({ color: 0x050c12, alpha: 0.65 });
+      const dTex = host.textures.dice[dieKey(d.el, d.n)];
+      const dSp = new Sprite(dTex);
+      dSp.anchor.set(0.5);
+      const dSc = (dieSize * 0.92) / Math.max(dTex.width || 15, dTex.height || 16);
+      dSp.scale.set(dSc);
+      dSp.position.set(dx, dieY);
+      const elTag = makeText(d.el, 13.5, ec.gem, { bold: true });
+      elTag.anchor.set(0.5, 0);
+      elTag.position.set(dx, dieY + 34);
+      layer.addChild(dSp, elTag);
+    });
+
+    // 5 颗骰子右侧：牌型与五行名
+    const patX = rx + bestHand.dice.length * (dieSize + dieGap) + 14;
+    const pTitle = makeText(bestHand.score.pName || '散点', 21, 0xffe49c, { bold: true });
+    pTitle.position.set(patX, dieY - 22);
+    layer.addChild(pTitle);
+    if (bestHand.score.eName && bestHand.score.eName !== '无') {
+      const eTitle = makeText(bestHand.score.eName, 16.5, 0x7ef0c2, { bold: true });
+      eTitle.position.set(patX, dieY + 6);
+      layer.addChild(eTitle);
+    }
+  }
+
+  // 右侧极细横线分隔
+  const rDiv = new Graphics();
+  rDiv.rect(rx, 438, 690, 1.2).fill({ color: 0xffffff, alpha: 0.14 });
+  layer.addChild(rDiv);
+
+  // 4B. 本战总伤害 & 出手回数（纯游戏像素数字，无框！）
+  const totLbl = makeText('本战累计伤害', 15.5, 0x9fb5be, { bold: true });
+  totLbl.position.set(rx, 462);
+  const totNumSp = new Sprite(
+    getChunkyTexture(totalDmg.toLocaleString('en-US'), {
+      scale: 3.6,
+      gap: 1,
+      outline: won ? '#2e1905' : '#3a0e0e',
+      shadow: won ? '#4d2b0b' : '#5e1414',
+      depth: 2,
+      top: won ? '#fff6cf' : '#ffdcd6',
+      mid: won ? '#f2c65e' : '#ff7b6b',
+      bot: won ? '#c4852b' : '#b8322a',
+    }),
+  );
+  totNumSp.anchor.set(0, 0.5);
+  totNumSp.position.set(rx - 2, 514);
+  const dmgPct = Math.min(100, Math.round((totalDmg / Math.max(1, b.enemyMaxHP)) * 100));
+  const totSub = makeText(
+    won
+      ? `敌血 ${b.enemyMaxHP.toLocaleString('en-US')}  ·  溢出 +${Math.max(0, totalDmg - b.enemyMaxHP).toLocaleString('en-US')}`
+      : `敌血 ${b.enemyMaxHP.toLocaleString('en-US')}  ·  已削减 ${dmgPct}%`,
+    14.5,
+    won ? 0x89d9bc : 0xeaa098,
+  );
+  totSub.position.set(rx + totNumSp.width + 18, 506);
+  layer.addChild(totLbl, totNumSp, totSub);
+
+  const handX = 1280;
+  const handLbl = makeText('出手回数', 15.5, 0x9fb5be, { bold: true });
+  handLbl.position.set(handX, 462);
+  const handNumSp = new Sprite(
+    getChunkyTexture(String(b.used), {
+      scale: 3.6,
+      outline: '#0d262b',
+      depth: 2,
+      top: '#f4fffb',
+      mid: '#a8e8d8',
+      bot: '#58b39c',
+    }),
+  );
+  handNumSp.anchor.set(0, 0.5);
+  handNumSp.position.set(handX - 2, 514);
+  const handUnit = makeText('手', 21, 0xd8eae8, { bold: true });
+  handUnit.position.set(handX + handNumSp.width + 8, 500);
+  layer.addChild(handLbl, handNumSp, handUnit);
+
+  // 4C. 斩魔赏金（原版像素铜钱 + 厚重像素加分数字） / 妖王残血条
+  if (won && b.receipt) {
+    const rewLbl = makeText('斩魔赏金入账', 15.5, 0x9fb5be, { bold: true });
+    rewLbl.position.set(rx, 574);
+    const coinSp = new Sprite(host.textures.bagua.coin);
+    coinSp.anchor.set(0, 0.5);
+    coinSp.scale.set(1.85);
+    coinSp.position.set(rx, 630);
+    const gainSp = new Sprite(
+      getChunkyTexture(`+${totalGained}`, {
+        scale: 4.2,
+        outline: '#0c3526',
+        shadow: '#08241a',
+        depth: 2,
+        top: '#e8fff2',
+        mid: '#7cf2bb',
+        bot: '#2ea67a',
+      }),
+    );
+    gainSp.anchor.set(0, 0.5);
+    gainSp.position.set(rx + 46, 630);
+
+    const parts = [
+      `过关 +${b.receipt.base}`,
+      b.receipt.bonus ? `余血 +${b.receipt.bonus}` : '',
+      b.receipt.bossBonus ? `鬼王悬赏 +${b.receipt.bossBonus}` : '',
+    ].filter(Boolean).join('   ·   ');
+    const detailX = rx + 46 + gainSp.width + 26;
+    const partLine = makeText(parts, 16, 0xf2e1ba, { bold: true });
+    partLine.position.set(detailX, 608);
+    const balLine = makeText(`当前余额 ${run.coins} 购买点`, 14.5, 0x9ec4bc);
+    balLine.position.set(detailX, 636);
+    layer.addChild(rewLbl, coinSp, gainSp, partLine, balLine);
+  } else {
+    const remLbl = makeText(`${st.name} 剩余气血`, 15.5, 0xff9e90, { bold: true });
+    remLbl.position.set(rx, 574);
+    const remVal = makeText(`${b.enemyHP.toLocaleString('en-US')} / ${b.enemyMaxHP.toLocaleString('en-US')}`, 17, PALETTE.goldBright, { bold: true });
+    remVal.anchor.set(1, 0);
+    remVal.position.set(rx + 640, 572);
+
+    const barW = 640;
+    const barH = 16;
+    const remRatio = Math.max(0, Math.min(1, b.enemyHP / Math.max(1, b.enemyMaxHP)));
+    const ebG = new Graphics();
+    ebG.rect(rx, 604, barW, barH).fill({ color: 0x1a242b });
+    ebG.rect(rx, 604, barW, barH).stroke({ color: 0x050a0e, width: 2 });
+    if (remRatio > 0) {
+      ebG.rect(rx + 2, 606, (barW - 4) * remRatio, barH - 4).fill({ color: 0xdc4941 });
+      ebG.rect(rx + 2, 606, (barW - 4) * remRatio, 3).fill({ color: 0xffae69 });
+    }
+    const loseNote = makeText(`本关落败不扣购买点（当前余额 ${run.coins}）  ·  重战本关将自动补满气血`, 14.5, 0xb8c8cc);
+    loseNote.position.set(rx, 634);
+    layer.addChild(remLbl, remVal, ebG, loseNote);
+  }
+
+  // 5. 底部大按钮操作行
+  const btnY = 720;
+  const btnH = 56;
   if (won) {
     const goShop = host.engine.shouldOpenShopAfterClear();
+    const primaryLabel = isMainClear
+      ? '踏入无尽天劫（第 41 关） →'
+      : goShop
+        ? (nxt.sceneId !== st.sceneId ? `前往黑市 · 迈入【${nxt.sceneName}】 →` : '前往山门黑市整备 →')
+        : `进入下一幕 · ${nxt.sceneName} →`;
+    const btn1W = isMainClear ? 310 : 388;
     const btn1 = createButton({
-      w: isMainClear ? 260 : 280,
-      h: 50,
-      label: isMainClear ? '踏入无尽模式（第41关）' : goShop ? '前往山门黑市 →' : '迎战下一关 →',
+      w: btn1W,
+      h: btnH,
+      label: primaryLabel,
       gold: true,
-      fontSize: 18,
+      fontSize: 20,
       onClick: () => {
         soundEngine.tick(5, true);
         if (goShop && !isMainClear) {
@@ -3064,32 +3338,32 @@ function buildResultModal(layer: Container, host: ModalHost): void {
         }
       },
     });
-    btn1.position.set(isMainClear ? STAGE_W * 0.5 - 274 : STAGE_W * 0.5 - 140, by);
+    btn1.position.set(isMainClear ? cx - btn1W - 14 : cx - btn1W * 0.5, btnY);
     layer.addChild(btn1);
 
     if (isMainClear) {
       const btn2 = createButton({
-        w: 240,
-        h: 50,
+        w: 270,
+        h: btnH,
         label: '载誉归山（选角大厅）',
         accent: PALETTE.jade,
-        fontSize: 17,
+        fontSize: 19,
         onClick: () => {
           host.engine.clearCheckpoint();
           host.setModal(null);
           host.onBackHall();
         },
       });
-      btn2.position.set(STAGE_W * 0.5 + 16, by);
+      btn2.position.set(cx + 14, btnY);
       layer.addChild(btn2);
     }
   } else {
     const retry = createButton({
-      w: 200,
-      h: 50,
-      label: '重战本关',
+      w: 256,
+      h: btnH,
+      label: '满血重战本关',
       gold: true,
-      fontSize: 18,
+      fontSize: 20,
       onClick: () => {
         soundEngine.tick(2);
         host.engine.retryCurrentStage();
@@ -3097,20 +3371,20 @@ function buildResultModal(layer: Container, host: ModalHost): void {
         host.rebuild();
       },
     });
-    retry.position.set(STAGE_W * 0.5 - 216, by);
+    retry.position.set(cx - 256 - 16, btnY);
 
     const back = createButton({
-      w: 200,
-      h: 50,
+      w: 240,
+      h: btnH,
       label: '返回选角大厅',
-      fontSize: 17,
+      fontSize: 19,
       onClick: () => {
         host.engine.clearCheckpoint();
         host.setModal(null);
         host.onBackHall();
       },
     });
-    back.position.set(STAGE_W * 0.5 + 16, by);
+    back.position.set(cx + 16, btnY);
     layer.addChild(retry, back);
   }
 }

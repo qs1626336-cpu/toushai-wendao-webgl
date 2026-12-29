@@ -57,6 +57,14 @@ export interface GameTextures {
   rawImages: {
     tao: HTMLImageElement;
     taoCast: HTMLImageElement;
+    /** 四阶玄符道实绘透明底精灵（炼气/筑基/元婴/化神）与独立悬浮金丹/仙山/敕令道具 */
+    xuanfuRealms: {
+      idle: HTMLImageElement[];
+      cast: HTMLImageElement[];
+      orb: HTMLImageElement;
+      island: HTMLImageElement;
+      edict: HTMLImageElement;
+    };
     demon: HTMLImageElement;
     boat: HTMLImageElement;
     foes: HTMLImageElement[];
@@ -141,7 +149,7 @@ export async function loadCoreTextures(
 
   let loaded = 0;
   const bakeSteps = 6;
-  const total = manifest.length + 22 + diceKeys.length + 6 + bakeSteps;
+  const total = manifest.length + 22 + 9 + diceKeys.length + 6 + bakeSteps;
   const bump = () => {
     loaded++;
     onProgress?.(Math.min(100, Math.round((loaded / total) * 100)));
@@ -169,7 +177,16 @@ export async function loadCoreTextures(
     ...Array.from({ length: 6 }, (_, i) => loadHtmlImage(`./assets/light/${i + 1}.png`).then((img) => { bump(); return img; })),
   ]);
 
-  const [, rawAll] = await Promise.all([pixiPromise, rawPromise]);
+  // 炼气期沿用原版 tao.png / tao_cast.png 动态骨骼；筑基/元婴/化神加载 480×360 高清实绘透明底精灵与敕令神符
+  const heroRealmsPromise = Promise.all([
+    ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_idle.png`).then((img) => { bump(); return img; })),
+    ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_cast.png`).then((img) => { bump(); return img; })),
+    loadHtmlImage('./assets/hero/xuanfu_2_orb.png').then((img) => { bump(); return img; }),
+    loadHtmlImage('./assets/hero/xuanfu_3_island.png').then((img) => { bump(); return img; }),
+    loadHtmlImage('./assets/hero/edict_talisman.png').then((img) => { bump(); return img; }),
+  ]);
+
+  const [, rawAll, heroRealms] = await Promise.all([pixiPromise, rawPromise, heroRealmsPromise]);
 
   const dice: Record<string, Texture> = {};
   const rawDice: Record<string, HTMLImageElement> = {};
@@ -244,6 +261,13 @@ export async function loadCoreTextures(
     rawImages: {
       tao: rawAll[0],
       taoCast: rawAll[1],
+      xuanfuRealms: {
+        idle: [rawAll[0], heroRealms[0], heroRealms[1], heroRealms[2]],
+        cast: [rawAll[1], heroRealms[3], heroRealms[4], heroRealms[5]],
+        orb: heroRealms[6],
+        island: heroRealms[7],
+        edict: heroRealms[8],
+      },
       demon: rawAll[2],
       boat: rawAll[3],
       foes: rawAll.slice(4, 14),

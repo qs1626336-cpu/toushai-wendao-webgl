@@ -1,10 +1,21 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版）
+# 投骰问道 · 山门夜战（WebGL 跨端版 · V16）
 
-基于 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 构建的跨端重制工程，面向网页试玩、微信小游戏、Android 与 iOS（一码四端）。
+基于 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 构建的新架构跨端重制工程，面向网页试玩、微信小游戏、Android 与 iOS（一码四端）。
 
-- **在线手机试玩预览**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/
-- **接力开发必读交接文档**：[`HANDOFF_WEBGL.md`](./HANDOFF_WEBGL.md)
+> 旧版非 WebGL 架构已正式停止更新；后续所有功能迭代均在本仓库（`toushai-wendao-webgl`）开发，并仅将 `dist/` 构建产物同步至 `toushai-wendao/webgl/` 发布线上预览。
+
+- **当前版本**：**V16** (`16.0.0`，2026-12-30)
+- **在线试玩预览（GitHub Pages）**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/
+- **版本更新日志**：[`CHANGELOG.md`](./CHANGELOG.md)
+- **跨机接力开发必读交接文档**：[`HANDOFF_WEBGL.md`](./HANDOFF_WEBGL.md)
 - **终极版策划蓝图**：[`docs/终极版规划草案.md`](./docs/%E7%BB%88%E6%9E%81%E7%89%88%E8%A7%84%E5%88%92%E8%8D%89%E6%A1%88.md)
+
+## V16 核心亮点
+
+- **玄符道四阶高清形态与技能进化全量上线**：炼气期保留原版动态拂尘像素骨骼，筑基 / 元婴 / 化神启用原生 `1338×374` 无缝零黑条高清叠加层（流云飘带、3D 旋丹、千辐金轮与悬浮仙山），7 档各自独立招式全面进化，并换装描金古羊皮纸「敕令」像素印。
+- **战斗界面与过关节奏重构**：左上关卡卡扩高防溢出、主角血条精准居中人物头顶并展示流派特性；普通小关取消强制弹窗，改为对战区独立黑幕 + 常驻石槽上的可见骰化灰消散，无缝衔接下一关或黑市。
+- **极简游戏美术风 BOSS / 战败结算页**：整屏透明黑幕去框排版，左侧展示主角实时高清待机动画、剩余血格与携行法宝像素实图，右侧直接以 7 档厚重像素大数字展示巅峰一手与累计总伤，并实拍排开打出巅峰一手的 5 颗真实像素骰面与铜钱赏金。
+- **选角大厅四阶实景动态化 & 全链路黑屏转场**：顶部精简为纯名称签 + 2× 像素风「玄铁镇魔锁链」封存未启封角色；下方四阶试炼分别叠入对战夜战实景（忘川渡口 / 悬棺绝壁 / 倒悬天宫 / 星陨剑墟）与脚踏实地的全动态待机主角；封面 ↔ 大厅 ↔ 战斗及小关切换全链路接入黑屏渐显转场。
 
 ## 快速启动
 
@@ -13,11 +24,10 @@ npm install
 npm run dev
 ```
 
-## 构建与核心测试
+## 构建、测试与本地预览
 
 ```bash
-npx tsc --noEmit
-npm run build
-npx esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=dist/_core.test.mjs
-node dist/_core.test.mjs
+npm run build      # TypeScript 严格检查 + Vite 生产打包（输出 dist/）
+npm test           # esbuild 打包并运行 8 项核心单测（含 142,506 全手牌枚举）
+npm run preview    # 本地预览生产构建产物
 ```

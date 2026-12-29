@@ -1,6 +1,7 @@
 import { Sprite, Texture } from 'pixi.js';
 import type { CharacterId } from '../core/types';
 import type { GameTextures } from './assets';
+import { RealmHeroHDRenderer } from './realmHeroRenderer';
 
 const { sin, cos, PI, floor, round, abs, max, min, sqrt } = Math;
 const tau = PI * 2;
@@ -49,6 +50,10 @@ export interface ArenaProcState {
  */
 export class PixelArenaEngine {
   readonly sprite: Sprite;
+  readonly hdRenderer: RealmHeroHDRenderer;
+  get hdSprite(): Sprite {
+    return this.hdRenderer.sprite;
+  }
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private g: CanvasRenderingContext2D;
@@ -79,6 +84,14 @@ export class PixelArenaEngine {
   pausedMs = 0;
   /** 可选：接入标准 4×2 精灵图（行 0 待机 4 帧，行 1 施法 4 帧）后自动切换真逐帧动画 */
   heroSheet: HTMLImageElement | null = null;
+  /** 启用玄符道四阶实绘形态（炼气保留原版动态拂尘骨骼；筑基 / 元婴 / 化神启用高清 1338×374 叠加层与四阶技能进化） */
+  useRealmHero = true;
+  /** 可选：QA 审核台强制保持抬手施法姿势 */
+  forceCastPose = false;
+  /** 可选：QA 审核台强制受击震颤预览强度 (0..1) */
+  forceHurt = 0;
+  /** 可选：QA 审核台对比显示旧版 tao.png 虚影 */
+  showOldGhost = false;
   /** 可选：QA 静态定格帧时间戳，用于精确截屏验收每个招式峰值 */
   qaFreezeNow: number | null = null;
   action: ArenaActionState | null = null;
@@ -97,6 +110,7 @@ export class PixelArenaEngine {
     this.texture = Texture.from(this.canvas);
     this.texture.source.scaleMode = 'nearest';
     this.sprite = new Sprite(this.texture);
+    this.hdRenderer = new RealmHeroHDRenderer(textures);
 
     const mk = () => {
       const c = document.createElement('canvas');
@@ -307,50 +321,26 @@ export class PixelArenaEngine {
     this.rect('#fffad6', x - hw - 1, botY - 2, hw * 2 + 2, 2);
   }
 
-  /** 绘制遮天巨型像素「敕」字镇魔神符（六档 · 万符归墟） */
-  private edictStamp(cx: number, cy: number, halfW: number, halfH: number, alpha: number, t: number): void {
+  /** 绘制遮天巨型像素古卷「敕令」镇魔神符（炼气期 3 档天心主雷符 / 6 档万符归墟通用实绘贴图） */
+  private edictStamp(cx: number, cy: number, halfW: number, halfH: number, alpha: number, _t: number): void {
+    const edict = this.textures.rawImages.xuanfuRealms?.edict;
     this.g.save();
     this.g.globalAlpha = clamp01(alpha);
+    const h = round(halfH * 2.15);
+    const aspect = edict?.naturalWidth && edict?.naturalHeight ? edict.naturalWidth / edict.naturalHeight : 168 / 276;
+    const w = max(round(halfW * 1.9), round(h * aspect));
+    this.glow(cx, cy, max(w, h) * 1.1, '#ffbf47', 0.62 * alpha);
+    if (edict?.naturalWidth) {
+      this.g.imageSmoothingEnabled = true;
+      this.g.drawImage(edict, round(cx - w * 0.5), round(cy - h * 0.5), w, h);
+      this.g.imageSmoothingEnabled = false;
+      this.g.restore();
+      return;
+    }
     const x0 = round(cx - halfW);
     const y0 = round(cy - halfH);
-    const w = round(halfW * 2);
-    const h = round(halfH * 2);
-    this.glow(cx, cy, max(w, h) * 1.15, '#ffbf47', 0.65 * alpha);
-    // 外暗边 + 双层紫金/赤金神框
-    this.rect('#150618', x0 - 2, y0 - 2, w + 4, h + 4);
-    this.rect('#ffe074', x0, y0, w, h);
-    this.rect('#2b0818', x0 + 2, y0 + 2, w - 4, h - 4);
-    this.rect('#d43742', x0 + 4, y0 + 4, w - 8, h - 8);
-    this.rect('#ffefc2', x0 + 2, y0 + 2, w - 4, 1);
-    // 四角篆钉
-    for (const [dx, dy] of [[x0 + 5, y0 + 5], [x0 + w - 7, y0 + 5], [x0 + 5, y0 + h - 7], [x0 + w - 7, y0 + h - 7]]) {
-      this.rect('#ffe89e', dx, dy, 2, 2);
-    }
-    // 顶部三清宝盖符头
-    const topY = y0 + 9;
-    this.line('#ffe9a6', cx - halfW * 0.48, topY, cx + halfW * 0.48, topY, 2);
-    this.line('#ffe9a6', cx, y0 + 6, cx, topY + 3, 2);
-    // 中心像素「敕」纹简化篆印（束 + 攵 像素骨架）
-    const midY = cy + 1;
-    const sc = halfW / 18;
-    const lx = cx - 5 * sc;
-    const rx = cx + 5 * sc;
-    // 左半「束」
-    this.line('#fff3bd', lx - 4 * sc, midY - 7 * sc, lx + 4 * sc, midY - 7 * sc, 2);
-    this.rect('#fff3bd', lx - 3 * sc, midY - 3 * sc, 6 * sc, 5 * sc);
-    this.rect('#8f1c2b', lx - 1.5 * sc, midY - 1.5 * sc, 3 * sc, 2 * sc);
-    this.line('#fff3bd', lx, midY - 10 * sc, lx, midY + 9 * sc, 2);
-    this.line('#fff3bd', lx, midY + 2 * sc, lx - 4 * sc, midY + 8 * sc, 2);
-    this.line('#fff3bd', lx, midY + 2 * sc, lx + 3 * sc, midY + 7 * sc, 2);
-    // 右半「攵」
-    this.line('#fff3bd', rx - 2 * sc, midY - 9 * sc, rx - 4 * sc, midY - 2 * sc, 2);
-    this.line('#fff3bd', rx - 3 * sc, midY - 5 * sc, rx + 5 * sc, midY - 5 * sc, 2);
-    this.line('#fff3bd', rx + 3 * sc, midY - 4 * sc, rx - 3 * sc, midY + 9 * sc, 2);
-    this.line('#fff3bd', rx - 2 * sc, midY - 1 * sc, rx + 5 * sc, midY + 9 * sc, 2);
-    // 底部八卦燃焰符尾
-    const pulse = round(sin(t * 28) * 2);
-    this.line('#f7a3ff', cx - halfW * 0.42, y0 + h - 9, cx + halfW * 0.42, y0 + h - 9, 2);
-    this.rect('#fff8cc', cx - 2, y0 + h - 13 + pulse, 4, 3);
+    this.rect('#ffe074', x0, y0, round(halfW * 2), round(halfH * 2));
+    this.rect('#d43742', x0 + 3, y0 + 3, round(halfW * 2) - 6, round(halfH * 2) - 6);
     this.g.restore();
   }
 
@@ -422,6 +412,10 @@ export class PixelArenaEngine {
     for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) dstG.drawImage(this.rigSil, dx, dy);
     dstG.restore();
     dstG.drawImage(this.rigLayer, 0, 0);
+  }
+
+  private isHDRealmActive(): boolean {
+    return this.useRealmHero && this.characterId === 'xuanfu' && this.realmTier >= 1;
   }
 
   private drawTaoHero(t: number, x: number, y: number, a: number, hurt: number, tier = 0): void {
@@ -1114,8 +1108,8 @@ export class PixelArenaEngine {
         this.g.globalAlpha = appear * fade;
         this.glow(skyX, skyY, 44, '#b86bff', 0.65);
         this.ring(skyX, skyY, 24 + sin(t * 16) * 2.5, '#d79eff', 48, 0.36);
-        // 中心主雷符 + 四角卫星雷符
-        this.talisman(skyX, skyY, PI / 2, 1.25, '#eed2ff', '#5d18a8', '#c98cff', 0, true, t);
+        // 中心主敕令雷符 + 四角卫星雷符
+        this.edictStamp(skyX, skyY, 9, 13, 0.96, t);
         for (let i = 0; i < 4; i++) {
           const a = t * 5 + (i * tau) / 4;
           this.talisman(skyX + cos(a) * 32, skyY + sin(a) * 9, PI / 2, 0.78, '#ffe794', '#7020b8', '#d79eff', 0, false, t);
@@ -1614,9 +1608,13 @@ export class PixelArenaEngine {
     const activeFoe = this.action?.foeId ?? this.foeId;
     const foeCfg = FOE_CFG[activeFoe] || FOE_CFG[0];
 
+    const hdActive = this.isHDRealmActive();
+    const realmShakeBoost = hdActive ? (this.realmTier === 3 ? 2.6 : this.realmTier === 2 ? 1.4 : 0.6) : 0;
     this.g.save();
-    const shake = hit * (3 + (this.action?.tier || 0)) + pain * (activeFoe === 9 ? 5 : activeFoe === 4 ? 4 : 2.4);
-    if (shake > 0.2) this.g.translate(round(shake * sin(t * 99)), round(shake * cos(t * 132)));
+    const shake = hit * (3 + (this.action?.tier || 0) + realmShakeBoost) + pain * (activeFoe === 9 ? 5 : activeFoe === 4 ? 4 : 2.4);
+    const shakeX = shake > 0.2 ? round(shake * sin(t * 99)) : 0;
+    const shakeY = shake > 0.2 ? round(shake * cos(t * 132)) : 0;
+    if (shake > 0.2) this.g.translate(shakeX, shakeY);
 
     // 1. 1:1 原画秘境底图
     const bgImg = this.textures.rawImages.scenes[this.sceneId] ?? this.textures.rawImages.scenes[0];
@@ -1626,26 +1624,32 @@ export class PixelArenaEngine {
     // 2. 8 大秘境实时动态特效层
     this.drawSceneLive(this.sceneId, t);
 
-    // 3. 主角脚影、施法聚灵环与玄符/剑修角色动画（玄符道原地稳立抬手施法，无前冲位移）
-    this.oval('#081325ab', 93, 134, 28, 3);
-    if (u >= 0 && u < 0.7 && this.action) {
-      const c = CAST_PALETTE[this.action.tier] || '#ffd45b';
-      if (this.characterId === 'xuanfu') {
-        this.glow(93, 126, 36, c, 0.34);
-        this.ring(93, 132, 24 + 8 * sin(u * 5), c, 48, 0.18);
-      } else {
-        this.glow(109, 96, 67, c, 0.44);
-        this.seal(109, 96, 31 + sin(u * 6) * 11, t * 2, c);
-        if (this.action.tier > 1) this.ring(101, 127, 39 + 18 * sin(u * 4), c, 64, 0.2);
-      }
-    }
+    // 3. 主角脚影、施法聚灵环与玄符/剑修角色动画
+    //    （炼气期永远走原版 tao.png / tao_cast.png 动态骨骼；筑基/元婴/化神交由原生 1338×374 高清叠加层渲染）
     const heroX = this.characterId === 'xuanfu' ? 93 - pain * 10 : 93 + slash * 27 - pain * 10;
-    this.drawTaoHero(t, heroX, 134, slash, pain, this.action?.tier || 0);
+    const effHurt = max(pain, this.forceHurt);
+    const effSlash = this.forceCastPose ? 0.85 : slash;
+    if (!hdActive) {
+      this.oval('#081325ab', 93, 134, 28, 3);
+      if (u >= 0 && u < 0.7 && this.action) {
+        const c = CAST_PALETTE[this.action.tier] || '#ffd45b';
+        if (this.characterId === 'xuanfu') {
+          this.glow(93, 126, 36, c, 0.34);
+          this.ring(93, 132, 24 + 8 * sin(u * 5), c, 48, 0.18);
+        } else {
+          this.glow(109, 96, 67, c, 0.44);
+          this.seal(109, 96, 31 + sin(u * 6) * 11, t * 2, c);
+          if (this.action.tier > 1) this.ring(101, 127, 39 + 18 * sin(u * 4), c, 64, 0.2);
+        }
+      }
+      this.drawTaoHero(t, heroX, 134, effSlash, effHurt, this.action?.tier || 0);
+    }
 
     // 4. 10 只原画怪物定制动画
+    const foeX = 404 + hit * 13 - counter * foeCfg.adv;
     this.g.save();
     if (!this.enemyAlive) this.g.globalAlpha = this.action ? 1 - span(0.60, 0.40) : 0;
-    this.drawFoe(activeFoe, t, 404 + hit * 13 - counter * foeCfg.adv, 132, counter, hit);
+    this.drawFoe(activeFoe, t, foeX, 132, counter, hit);
     this.g.restore();
 
     // 击杀金屑
@@ -1657,11 +1661,37 @@ export class PixelArenaEngine {
     }
 
     if (this.proc) this.drawProc(effectiveNow);
-    if (this.still) this.drawStill(effectiveNow);
-    if (this.action) this.drawSpell(this.action.tier, u, t);
+    if (!hdActive) {
+      if (this.still) this.drawStill(effectiveNow);
+      if (this.action) this.drawSpell(this.action.tier, u, t);
+    }
     if (this.action?.counter) this.drawCounterFx(activeFoe, u, t);
 
     this.g.restore();
     this.texture.source.update();
+
+    // 5. 筑基 / 元婴 / 化神原生 1338×374 高清透明叠加层（零马赛克、真拆区飘带骨骼 + 全新大尺度技能演出）
+    if (hdActive) {
+      this.hdRenderer.render({
+        realmTier: this.realmTier,
+        t,
+        u,
+        slash,
+        hurt: effHurt,
+        heroX500: heroX,
+        heroY500: 134,
+        foeX500: foeX,
+        shakeX500: shakeX,
+        shakeY500: shakeY,
+        tier: this.action?.tier || 0,
+        actionActive: Boolean(this.action),
+        still: this.still,
+        effectiveNow,
+        forceCastPose: this.forceCastPose,
+        showOldGhost: this.showOldGhost,
+      });
+    } else {
+      this.hdRenderer.hide();
+    }
   }
 }

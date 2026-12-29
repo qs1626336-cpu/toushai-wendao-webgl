@@ -49,10 +49,32 @@ async function boot(): Promise<void> {
   let battleScene: BattleScene | null = null;
   let coreLoadPct = 0;
   let waitingForCore = false;
+  let transitioning = false;
+
+  // 全局场景切换黑幕覆层（位于所有场景之上，提供丝滑的「渐黑 → 切场 → 渐显」过渡，彻底消除生硬跳切）
+  const transitionVeil = new Graphics();
+  transitionVeil.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x04080d });
+  transitionVeil.alpha = 0;
+  transitionVeil.visible = false;
+  transitionVeil.eventMode = 'static';
+
+  const fadeVeil = (from: number, to: number, durMs: number) =>
+    new Promise<void>((resolve) => {
+      const t0 = performance.now();
+      transitionVeil.alpha = from;
+      const step = (now: number) => {
+        const q = Math.max(0, Math.min(1, (now - t0) / Math.max(1, durMs)));
+        const ease = q < 0.5 ? 2 * q * q : 1 - Math.pow(-2 * q + 2, 2) / 2;
+        transitionVeil.alpha = from + (to - from) * ease;
+        if (q < 1) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
 
   const titleScene = new TitleScene(engine, titleTex, {
     onEnterHall: () => {
-      void runWithCore(() => switchScene('hall'));
+      void runWithCore(() => { void switchSceneAnimated('hall'); });
     },
     onOpenTutorial: () => {
       void runWithCore(() => {
@@ -61,7 +83,7 @@ async function boot(): Promise<void> {
     },
   });
 
-  stageRoot.addChild(titleScene);
+  stageRoot.addChild(titleScene, transitionVeil);
   app.stage.addChild(stageFrame, stageRoot);
 
   const syncViewport = () => {
@@ -98,6 +120,42 @@ async function boot(): Promise<void> {
     syncViewport();
   }
 
+  async function switchSceneAnimated(
+    mode: 'title' | 'hall' | 'battle',
+    opts?: { battleIntro?: boolean; beforeSwitch?: () => boolean | void },
+  ): Promise<void> {
+    if (transitioning) return;
+    transitioning = true;
+    // 确保黑幕始终置顶于所有场景之上
+    stageRoot.addChild(transitionVeil);
+    transitionVeil.visible = true;
+    transitionVeil.alpha = 0;
+    try {
+      const battleIntro = Boolean(opts?.battleIntro && mode === 'battle');
+      await fadeVeil(0, 1, battleIntro ? 280 : 180);
+      if (opts?.beforeSwitch) {
+        const ok = opts.beforeSwitch();
+        if (ok === false) {
+          await fadeVeil(1, 0, 180);
+          return;
+        }
+      }
+      switchScene(mode);
+      if (battleIntro && battleScene) {
+        // 黑屏峰值瞬间挂载对战区渐显幕布：全屏先淡开显现下方操作台与侧栏，上方夜战对战区随后缓缓揭幕！
+        battleScene.playEntryReveal();
+        await new Promise<void>((r) => window.setTimeout(r, 90));
+      } else {
+        await new Promise<void>((r) => window.setTimeout(r, 30));
+      }
+      await fadeVeil(1, 0, battleIntro ? 440 : 240);
+    } finally {
+      transitionVeil.alpha = 0;
+      transitionVeil.visible = false;
+      transitioning = false;
+    }
+  }
+
   let corePromise: Promise<{ textures: GameTextures; hall: HallScene; battle: BattleScene }> | null = null;
   const ensureCoreReady = () => {
     if (!corePromise) {
@@ -117,27 +175,32 @@ async function boot(): Promise<void> {
           await new Promise<void>((r) => requestAnimationFrame(() => r()));
           nextHall = new HallScene(engine, textures, {
             onStartRun: (charId, realm) => {
-              engine.startNewRun(charId, realm);
-              switchScene('battle');
+              void switchSceneAnimated('battle', {
+                battleIntro: true,
+                beforeSwitch: () => {
+                  engine.startNewRun(charId, realm);
+                },
+              });
             },
             onResumeRun: () => {
-              if (engine.resumeSavedRun()) {
-                switchScene('battle');
-              }
+              void switchSceneAnimated('battle', {
+                battleIntro: true,
+                beforeSwitch: () => engine.resumeSavedRun(),
+              });
             },
-            onBackTitle: () => switchScene('title'),
+            onBackTitle: () => { void switchSceneAnimated('title'); },
           });
           nextHall.visible = false;
 
           await new Promise<void>((r) => requestAnimationFrame(() => r()));
           nextBattle = new BattleScene(engine, textures, {
-            onBackHall: () => switchScene('hall'),
+            onBackHall: () => { void switchSceneAnimated('hall'); },
           });
           nextBattle.visible = false;
 
           hallScene = nextHall;
           battleScene = nextBattle;
-          stageRoot.addChild(hallScene, battleScene);
+          stageRoot.addChild(hallScene, battleScene, transitionVeil);
 
           // 音频预载排在全部视觉资源之后，绝不与首屏抢带宽
           soundEngine.prefetch();
@@ -226,7 +289,10 @@ async function boot(): Promise<void> {
     dismissBoot();
   } else if (qaMode === 'hall') {
     await ensureCoreReady();
+    const realmParam = Number(new URLSearchParams(window.location.search).get('realm') ?? 0);
+    const initRealm = Math.max(0, Math.min(3, Number.isFinite(realmParam) ? realmParam : 0)) as 0 | 1 | 2 | 3;
     switchScene('hall');
+    hallScene!.setSelectedRealm(initRealm);
     dismissBoot();
   } else {
     await ensureCoreReady();
