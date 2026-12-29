@@ -1,4 +1,5 @@
 import { Sprite, Texture } from 'pixi.js';
+import type { CharacterId } from '../core/types';
 import type { GameTextures } from './assets';
 
 const { sin, cos, PI, floor, round, abs, max, min, sqrt } = Math;
@@ -68,12 +69,18 @@ export class PixelArenaEngine {
   private lastDrawMs = 0;
 
   // 运行时状态（由 BattleScene 同步）
+  characterId: CharacterId = 'xuanfu';
+  realmTier = 0;
   sceneId = 0;
   foeId = 0;
   endless = false;
   enemyAlive = true;
   realmLoop = 0;
   pausedMs = 0;
+  /** 可选：接入标准 4×2 精灵图（行 0 待机 4 帧，行 1 施法 4 帧）后自动切换真逐帧动画 */
+  heroSheet: HTMLImageElement | null = null;
+  /** 可选：QA 静态定格帧时间戳，用于精确截屏验收每个招式峰值 */
+  qaFreezeNow: number | null = null;
   action: ArenaActionState | null = null;
   still: ArenaStillState | null = null;
   proc: ArenaProcState | null = null;
@@ -241,6 +248,112 @@ export class PixelArenaEngine {
     this.g.restore();
   }
 
+  /** 绘制道家像素符纸（旋转、1px 暗描边、纸底、朱砂/金篆符纹、可选火焰尾焰与飞驰残影） */
+  private talisman(
+    x: number,
+    y: number,
+    angle: number,
+    scale: number,
+    paperCol: string,
+    runeCol: string,
+    glowCol: string,
+    trail = 0,
+    burning = false,
+    t = 0,
+  ): void {
+    this.g.save();
+    this.g.translate(round(x), round(y));
+    this.g.rotate(angle);
+    const hw = max(2, round(3.5 * scale));
+    const hh = max(4, round(6.5 * scale));
+    if (trail > 0) {
+      this.poly(glowCol + '55', -hh - trail, 0, -hh, -hw - 1, hh * 0.4, 0, -hh, hw + 1);
+      this.line(glowCol + 'cc', -hh - trail * 0.78, 0, -hh, 0, max(1, round(scale)));
+    }
+    // 1px 暗墨描边 + 符纸本体（横向飞驰时沿 X 为长边）
+    this.rect('#140c0a', -hh - 1, -hw - 1, hh * 2 + 2, hw * 2 + 2);
+    this.rect(paperCol, -hh, -hw, hh * 2, hw * 2);
+    // 顶部与前缘高光
+    this.rect('#fff8db', -hh, -hw, hh * 2, 1);
+    this.rect(glowCol, hh - 1, -hw, 1, hw * 2);
+    // 符头横杠 + 中心曲折朱砂/雷篆符纹
+    const s = max(1, round(scale));
+    this.rect(runeCol, hh - 2 - s, -hw + 1, s, hw * 2 - 2);
+    this.line(runeCol, hh - 3 - s, -hw + 2, 0, hw - 2, s);
+    this.line(runeCol, 0, hw - 2, -hh + 3, -hw + 2, s);
+    this.rect(runeCol, -hh + 2, -1, 2, 2);
+    if (burning) {
+      const fl = 2 + round(abs(sin(t * 24 + x)) * 3);
+      this.rect(glowCol, -hh - fl, -hw, fl, 2);
+      this.rect('#fff4b8', -hh - max(1, fl - 1), hw - 2, max(1, fl - 1), 2);
+    }
+    this.g.restore();
+  }
+
+  /** 绘制高耸像素篆文符柱（五档 · 九宫封魔阵） */
+  private talismanPillar(x: number, topY: number, botY: number, w: number, outerCol: string, coreCol: string, t: number): void {
+    const h = max(8, round(botY - topY));
+    const hw = max(3, round(w / 2));
+    this.rect('#081715', x - hw - 1, topY - 1, hw * 2 + 2, h + 2);
+    this.rect(outerCol + 'aa', x - hw, topY, hw * 2, h);
+    this.rect(coreCol, x - max(1, hw - 2), topY + 2, max(2, (hw - 2) * 2), max(2, h - 4));
+    // 符柱内滚动像素篆文
+    const scroll = floor(t * 36) % 10;
+    for (let ry = topY + 4 + scroll; ry < botY - 4; ry += 10) {
+      this.rect('#10362e', x - max(1, hw - 2), ry, max(2, (hw - 2) * 2), 2);
+      this.rect('#fff7c2', x - 1, ry + 3, 2, 3);
+    }
+    this.rect('#fffad6', x - hw - 1, topY, hw * 2 + 2, 2);
+    this.rect('#fffad6', x - hw - 1, botY - 2, hw * 2 + 2, 2);
+  }
+
+  /** 绘制遮天巨型像素「敕」字镇魔神符（六档 · 万符归墟） */
+  private edictStamp(cx: number, cy: number, halfW: number, halfH: number, alpha: number, t: number): void {
+    this.g.save();
+    this.g.globalAlpha = clamp01(alpha);
+    const x0 = round(cx - halfW);
+    const y0 = round(cy - halfH);
+    const w = round(halfW * 2);
+    const h = round(halfH * 2);
+    this.glow(cx, cy, max(w, h) * 1.15, '#ffbf47', 0.65 * alpha);
+    // 外暗边 + 双层紫金/赤金神框
+    this.rect('#150618', x0 - 2, y0 - 2, w + 4, h + 4);
+    this.rect('#ffe074', x0, y0, w, h);
+    this.rect('#2b0818', x0 + 2, y0 + 2, w - 4, h - 4);
+    this.rect('#d43742', x0 + 4, y0 + 4, w - 8, h - 8);
+    this.rect('#ffefc2', x0 + 2, y0 + 2, w - 4, 1);
+    // 四角篆钉
+    for (const [dx, dy] of [[x0 + 5, y0 + 5], [x0 + w - 7, y0 + 5], [x0 + 5, y0 + h - 7], [x0 + w - 7, y0 + h - 7]]) {
+      this.rect('#ffe89e', dx, dy, 2, 2);
+    }
+    // 顶部三清宝盖符头
+    const topY = y0 + 9;
+    this.line('#ffe9a6', cx - halfW * 0.48, topY, cx + halfW * 0.48, topY, 2);
+    this.line('#ffe9a6', cx, y0 + 6, cx, topY + 3, 2);
+    // 中心像素「敕」纹简化篆印（束 + 攵 像素骨架）
+    const midY = cy + 1;
+    const sc = halfW / 18;
+    const lx = cx - 5 * sc;
+    const rx = cx + 5 * sc;
+    // 左半「束」
+    this.line('#fff3bd', lx - 4 * sc, midY - 7 * sc, lx + 4 * sc, midY - 7 * sc, 2);
+    this.rect('#fff3bd', lx - 3 * sc, midY - 3 * sc, 6 * sc, 5 * sc);
+    this.rect('#8f1c2b', lx - 1.5 * sc, midY - 1.5 * sc, 3 * sc, 2 * sc);
+    this.line('#fff3bd', lx, midY - 10 * sc, lx, midY + 9 * sc, 2);
+    this.line('#fff3bd', lx, midY + 2 * sc, lx - 4 * sc, midY + 8 * sc, 2);
+    this.line('#fff3bd', lx, midY + 2 * sc, lx + 3 * sc, midY + 7 * sc, 2);
+    // 右半「攵」
+    this.line('#fff3bd', rx - 2 * sc, midY - 9 * sc, rx - 4 * sc, midY - 2 * sc, 2);
+    this.line('#fff3bd', rx - 3 * sc, midY - 5 * sc, rx + 5 * sc, midY - 5 * sc, 2);
+    this.line('#fff3bd', rx + 3 * sc, midY - 4 * sc, rx - 3 * sc, midY + 9 * sc, 2);
+    this.line('#fff3bd', rx - 2 * sc, midY - 1 * sc, rx + 5 * sc, midY + 9 * sc, 2);
+    // 底部八卦燃焰符尾
+    const pulse = round(sin(t * 28) * 2);
+    this.line('#f7a3ff', cx - halfW * 0.42, y0 + h - 9, cx + halfW * 0.42, y0 + h - 9, 2);
+    this.rect('#fff8cc', cx - 2, y0 + h - 13 + pulse, 4, 3);
+    this.g.restore();
+  }
+
   private mistBand(y0: number, span: number, speed: number, count: number, color: string, minW: number, maxW: number, h: number, tt: number): void {
     this.g.save();
     this.g.fillStyle = color;
@@ -311,22 +424,55 @@ export class PixelArenaEngine {
     dstG.drawImage(this.rigLayer, 0, 0);
   }
 
-  private drawTaoHero(t: number, x: number, y: number, a: number, hurt: number): void {
+  private drawTaoHero(t: number, x: number, y: number, a: number, hurt: number, tier = 0): void {
+    // 1. 若已提供标准 4×2 精灵图（行 0 待机 4 帧，行 1 施法 4 帧），直接走真逐帧动画播放器
+    if (this.heroSheet && this.heroSheet.naturalWidth >= 16) {
+      const fw = floor(this.heroSheet.naturalWidth / 4);
+      const fh = floor(this.heroSheet.naturalHeight / 2);
+      const row = a > 0.04 ? 1 : 0;
+      const col = a > 0.04 ? min(3, floor(a * 4)) : floor(t * 6) % 4;
+      this.g.save();
+      this.g.translate(round(x), round(y));
+      if (hurt > 0.08) this.g.translate(-round(hurt * 4), round(hurt * 2));
+      this.g.drawImage(this.heroSheet, col * fw, row * fh, fw, fh, -round(fw / 2), -fh, fw, fh);
+      this.g.restore();
+      return;
+    }
+
     const p = this.ensureTaoRig();
     if (!p) {
       const src = this.textures.rawImages.tao;
       if (src?.naturalWidth) this.g.drawImage(src, round(x - src.width / 2), round(y - src.height));
       return;
     }
+    const isXuanfu = this.characterId === 'xuanfu';
+    const castCol = CAST_PALETTE[tier] || '#ffd45b';
+
+    // 玄符道待机/施法灵气底环（待机保留绕身微光灵尘，但不再悬浮符箓；施法原地稳立、无滑步残影）
+    if (isXuanfu) {
+      const idleAlpha = a > 0.05 ? 0.42 : 0.2 + sin(t * 3.2) * 0.06;
+      const auraCol = a > 0.05 ? castCol : (this.realmTier >= 3 ? '#fff0a8' : this.realmTier >= 2 ? '#8ef9ff' : '#62efad');
+      this.glow(x, y - 34, a > 0.05 ? 28 : 20, auraCol, idleAlpha);
+      for (let i = 0; i < 4; i++) {
+        const ang = t * 1.9 + (i * tau) / 4;
+        const mx = x + cos(ang) * (19 + (i % 2) * 4);
+        const my = y - 24 - ((t * 14 + i * 15) % 36) + sin(ang) * 4;
+        if (sin(ang) < 0) {
+          this.rect(i % 2 ? auraCol : '#fff6cc', mx, my, 2, 2);
+        }
+      }
+    }
+
     const hz = a || hurt ? 30 : 12;
-    const bk = `${floor(t * hz)}|${round(a * 24)}|${round(hurt * 24)}`;
+    const bk = `${this.characterId}|${floor(t * hz)}|${round(a * 24)}|${round(hurt * 24)}|${tier}`;
     if (bk !== this.taoBakeKey) {
       this.taoBakeKey = bk;
       const w = p[0].width;
       const h = p[0].height;
-      const breath = round(sin(t * 3.1) * 0.85);
+      const breath = round(sin(t * 3.1) * 1.0);
       const sway = sin(t * 4.1);
-      const lead = round(a * 5 - hurt * 4);
+      // 玄符道原地施法：双脚稳立零前移，仅轻微提气抬手；剑修保留前倾
+      const lead = round((isXuanfu ? 0 : a * 5) - hurt * 4);
       const world = this.g;
       this.g = this.rigG;
       this.g.setTransform(1, 0, 0, 1, 0, 0);
@@ -342,7 +488,7 @@ export class PixelArenaEngine {
       };
       this.g.drawImage(p[4], 0, 0);
       const join = 62;
-      const lift = breath - round(a * 2) + round(hurt * 2);
+      const lift = breath - round(a * (isXuanfu ? 1.5 : 2)) + round(hurt * 2);
       const drape = (j: number) => lead * min(1, (join - j) / 25);
       this.g.drawImage(p[0], 0, 0, w, 41, lead, lift, w, 41);
       for (let j = 41; j < join; j++) {
@@ -350,12 +496,14 @@ export class PixelArenaEngine {
         const y2 = round((lift * (join - j - 1)) / (join - 41));
         if (1 + y2 - y1 > 0) this.g.drawImage(p[0], 0, j, w, 1, round(drape(j)), j + y1, w, 1 + y2 - y1);
       }
-      strip(5, 42, join, (j) => drape(j) + sin(t * 4.5 - j * 0.24) * 1.15);
+      strip(5, 42, join, (j) => drape(j) + sin(t * 4.8 - j * 0.24) * (1.2 + a * 0.8));
       this.g.translate(lead, lift);
-      strip(1, 5, 16, (j) => sin(t * 5 + j * 0.51) * (j - 6) * 0.15 - a);
-      strip(2, 18, 41, (j) => sin(t * 3 - j * 0.13) * (j - 18) * 0.088 - a * (j - 18) * 0.14);
-      strip(3, 30, 41, (j) => sway * (j - 30) * 0.14 - a * (j - 30) * 0.32);
-      if (a > 0.05) {
+      strip(1, 5, 16, (j) => sin(t * 5.4 + j * 0.51) * (j - 6) * (0.17 + a * 0.1) - a * 1.2);
+      strip(2, 18, 41, (j) => sin(t * 3.3 - j * 0.14) * (j - 18) * (0.1 + a * 0.1) - a * (j - 18) * 0.12);
+      strip(3, 30, 41, (j) => sway * (j - 30) * 0.14 - a * (j - 30) * 0.22);
+
+      // 非玄符道（剑修）保留拔剑动作；玄符道暂保持原画完整身形（等后续接入真像素切帧）
+      if (!isXuanfu && a > 0.05) {
         this.g.save();
         this.g.translate(31, 35);
         this.g.rotate(-1.1 * a);
@@ -367,12 +515,40 @@ export class PixelArenaEngine {
       }
       this.g.restore();
       this.g = world;
-      this.bakeOutline(this.taoBG, 0.66);
+      this.bakeOutline(this.taoBG, 0.7);
     }
     this.g.save();
     this.g.translate(round(x), round(y));
     this.g.drawImage(this.taoBaked, -58, -92);
+    if (hurt > 0.22) {
+      this.g.globalAlpha = hurt * 0.45;
+      this.g.fillStyle = '#ff6b6b';
+      this.g.fillRect(-18, -72, 36, 68);
+    }
     this.g.restore();
+
+    // 玄符道前景特效：仅在攻击抬手瞬间于指尖凝现悬浮灵符（待机时不显示悬浮符箓）
+    if (isXuanfu) {
+      if (a > 0.05) {
+        const raise = clamp01(a * 1.35);
+        const fx = x + 22 + raise * 7;
+        const fy = y - 40 - raise * 9;
+        this.glow(fx, fy, 14 + tier * 1.5, castCol, 0.78 * a);
+        this.sparkle(fx - 4, fy + 2, 4, '#fff8d0');
+        // 指尖悬浮祭出的灵符
+        this.talisman(fx + 5, fy - 1, PI / 2 - raise * 0.35, 0.9, '#ffdf73', '#c82e24', castCol, 6 * a, true, t);
+      }
+      // 待机与施法前景绕身微光灵尘
+      for (let i = 0; i < 4; i++) {
+        const ang = t * 1.9 + (i * tau) / 4;
+        if (sin(ang) >= 0) {
+          const mx = x + cos(ang) * (19 + (i % 2) * 4);
+          const my = y - 24 - ((t * 14 + i * 15) % 36) + sin(ang) * 4;
+          const auraCol = a > 0.05 ? castCol : '#8ef9d0';
+          this.rect(i % 2 ? auraCol : '#fff6cc', mx, my, 2, 2);
+        }
+      }
+    }
   }
 
   private elasticDraw(img: HTMLImageElement, ox: number, oy: number, w: number, h: number, topY: number, botY: number, lift: number, dxFn: (r: number) => number): void {
@@ -640,6 +816,108 @@ export class PixelArenaEngine {
 
   private drawStill(now: number): void {
     if (!this.still) return;
+    if (this.characterId === 'xuanfu') {
+      this.drawTalismanStill(now);
+      return;
+    }
+    this.drawSwordStill(now);
+  }
+
+  /** 玄符道专属 4/5/6 档太虚止时演出（保留三档时停星盘/翡翠/紫金氛围，将飞剑全面升级为悬停灵符、九宫符阵与五行敕令！） */
+  private drawTalismanStill(now: number): void {
+    if (!this.still) return;
+    const tier = this.still.tier || 4;
+    const v = clamp01((now - this.still.start) / this.still.duration);
+    const p = clamp01(v * 2.6);
+    const q = 1 - (1 - p) ** 4;
+    const x = 250;
+    const y = 86;
+    const tt = now / 1000;
+    this.g.save();
+
+    if (tier === 4) {
+      // 4 档 · 太虚镇符：蓝金太虚星盘 + 10 张定格燃烧悬停的青金镇符
+      this.rect('#021937b4', 0, 0, 500, 150);
+      this.glow(x, y, 134, '#076389', 0.68);
+      const color = '#91f5ef'; const gold = '#ffdd84'; const r = 53 * q;
+      this.ring(x, y, r + 7, color); this.ring(x, y, r, '#fff7bf'); this.ring(x, y, r * 0.69, '#84eef999');
+      this.seal(x, y, r * 0.84, -q * PI / 2, '#5caada');
+      for (let j = 0; j < 60; j += 5) {
+        const a = (tau * j) / 60 - PI * 0.5;
+        this.line(gold, x + r * cos(a), y + r * sin(a), x + (r - 7) * cos(a), y + (r - 7) * sin(a), 2);
+        this.sparkle(x + (r + 6) * cos(a), y + (r + 6) * sin(a), 2, gold);
+      }
+      this.line(color, x, y, x + cos(q * PI * 2 - PI / 2) * 43 * q, y + sin(q * PI * 2 - PI / 2) * 43 * q, 2);
+      this.line(gold, x, y, x + cos(q * 0.48 + 0.23) * 30 * q, y + sin(q * 0.48 + 0.23) * 30 * q, 2);
+      this.oval('#ffc353', x, y, 5); this.oval('#fffce0', x, y, 3);
+      for (let i = 0; i < 10; i++) {
+        const left = i < 5; const j = i % 5;
+        const dx = (left ? -1 : 1) * (88 + abs(j - 2) * 14 + (1 - q) * 90);
+        const dy = (j - 2) * 20;
+        this.line('#66dcea44', x, y, x + dx, y + dy, 1);
+        this.talisman(x + dx, y + dy, Math.atan2(-dy, -dx), 1.05, '#ffe588', '#d43628', color, 18 * (1 - q), true, tt);
+      }
+      if (v > 0.82) {
+        const n = (v - 0.82) / 0.18;
+        this.glow(x, y, 138, '#59eaff', 0.98 * n);
+        this.line('#a2f9ff', x - 240 * n, y, x + 240 * n, y, round(4 * n) + 1);
+      }
+    } else if (tier === 5) {
+      // 5 档 · 九宫封魔阵：翡翠鎏金时停 + 9 张竖立环阵巨符（九宫方位）
+      this.rect('#061918cc', 0, 0, 500, 150);
+      this.glow(x, y, 162, '#d48a24', 0.55); this.glow(x, y, 98, '#38e8a8', 0.5);
+      const gold = '#ffe074'; const jade = '#7affc9'; const r = 58 * q;
+      this.ring(x, y, r + 11, gold); this.ring(x, y, r + 7, jade); this.ring(x, y, r, '#fff8c9');
+      this.seal(x, y, r * 0.92, q * PI * 0.7, gold); this.seal(x, y, r * 0.62, -q * PI * 1.1, jade);
+      for (let i = 0; i < 9; i++) {
+        const a = (tau * i) / 9 - PI / 2 + v * 0.4;
+        const rad = 108 + (1 - q) * 78;
+        const sx = x + cos(a) * rad * 1.58;
+        const sy = y + sin(a) * rad * 0.56;
+        this.line(jade + '55', x, y, sx, sy, 1);
+        this.talisman(sx, sy, PI / 2, 1.2, i % 2 ? '#ffe480' : '#a6ffdf', i % 2 ? '#c42e22' : '#186b54', i % 2 ? gold : jade, 0, true, tt);
+      }
+    } else {
+      // 6 档 · 万符归墟：紫金黑幕时停 + 中心镇魔「敕」印雏形 + 内圈五行五色神符 + 外圈 12 道紫金神符
+      this.rect('#0b0419e0', 0, 0, 500, 150);
+      this.glow(x, y, 168, '#a62eff', 0.56); this.glow(x, y, 112, '#ffbf47', 0.5);
+      const violet = '#f3a2ff'; const gold = '#ffe074'; const cyan = '#8ff8ff'; const r = 52 * q;
+      this.ring(x, y, r + 11, violet); this.ring(x, y, r + 7, gold); this.ring(x, y, r + 2, cyan);
+      this.seal(x, y, r * 0.96, q * PI, violet); this.seal(x, y, r * 0.7, -q * PI * 1.3, gold);
+      if (v > 0.16) {
+        this.bolt(x, y, x - 180 * q, y - 40 * q, violet, v * 16, 2);
+        this.bolt(x, y, x + 184 * q, y - 36 * q, cyan, v * 16 + 2, 2);
+      }
+      // 内圈五行五色符（安全避开顶部横幅与血条）
+      const elemCols = ['#ffda56', '#62efad', '#6ecbff', '#ff7766', '#d6a1ff'];
+      for (let i = 0; i < 5; i++) {
+        const a = (tau * i) / 5 + v * 1.1;
+        const sx = x + cos(a) * (88 + (1 - q) * 55);
+        const sy = y + sin(a) * (32 + (1 - q) * 14);
+        this.talisman(sx, sy, Math.atan2(y - sy, x - sx), 1.2, elemCols[i], '#2b0b18', elemCols[i], 20 * (1 - q), true, tt);
+      }
+      // 外圈 12 紫金神符
+      for (let i = 0; i < 12; i++) {
+        const a = (tau * i) / 12 - v * 0.55;
+        const sx = x + cos(a) * (174 + (1 - q) * 70);
+        const sy = y + sin(a) * (46 + (1 - q) * 16);
+        const col = i % 3 === 0 ? gold : i % 3 === 1 ? violet : cyan;
+        this.talisman(sx, sy, Math.atan2(y - sy, x - sx), 1.0, '#ffe58f', '#b52236', col, 24 * (1 - q), true, tt);
+      }
+      if (v > 0.25) {
+        this.edictStamp(x, y, 16 * q, 24 * q, min(0.95, (v - 0.25) * 2), tt);
+      }
+      if (v > 0.74) {
+        const n = (v - 0.74) / 0.26;
+        this.poly('#f29eff88', 0, y - 14 * n, 500, y - 4 * n, 500, y + 14 * n, 0, y + 4 * n);
+        this.line('#ffffff', 0, y - 2, 500, y + 2, round(4 * n) + 1);
+      }
+    }
+    this.g.restore();
+  }
+
+  private drawSwordStill(now: number): void {
+    if (!this.still) return;
     const tier = this.still.tier || 4;
     const v = clamp01((now - this.still.start) / this.still.duration);
     const p = clamp01(v * 2.6);
@@ -711,6 +989,310 @@ export class PixelArenaEngine {
   }
 
   private drawSpell(tier: number, u: number, t: number): void {
+    if (this.characterId === 'xuanfu') {
+      this.drawTalismanSpell(tier, u, t);
+      return;
+    }
+    this.drawSwordSpell(tier, u, t);
+  }
+
+  /** 玄符道全新 7 档专属「符箓道法」像素技能特效（0 灵符破煞 → 6 万符归墟） */
+  private drawTalismanSpell(tier: number, u: number, t: number): void {
+    if (u < 0 || u > 0.9) return;
+    const c = CAST_PALETTE[tier] || CAST_PALETTE[0];
+    const f = clamp01(u / 0.19);
+    const p = clamp01((u - 0.16) / 0.315);
+    const q = clamp01((u - 0.45) / 0.43);
+
+    // 0 档 · 灵符破煞：3 张旋转朱砂金符弧线疾射 + 贴脸八卦金爆
+    if (tier === 0) {
+      if (u > 0.15 && u < 0.56) {
+        const sp = clamp01((u - 0.15) / 0.34);
+        for (let i = 0; i < 3; i++) {
+          const lp = clamp01((sp - i * 0.08) / 0.84);
+          if (lp <= 0) continue;
+          const x = 132 + lp * 272;
+          const arcY = (i - 1) * 20 * sin(lp * PI) + sin(lp * 10 + i * 2) * 3;
+          const y = 84 + arcY;
+          this.glow(x, y, 16, '#ffd45b', 0.65);
+          this.talisman(x, y, sin(lp * 12 + i) * 0.35, 1.0, '#ffe078', '#d43326', '#ffad32', 22 * lp, true, t);
+        }
+      }
+      if (u > 0.45) {
+        this.burst(402, 88, q, '#ffb734');
+        if (q < 0.72) {
+          this.g.save();
+          this.g.globalAlpha = 1 - q;
+          this.seal(402, 88, 22 + q * 34, t * 3, '#ffe482');
+          this.ring(402, 88, 16 + q * 36, '#ff6b3d', 44, 0.85);
+          // 炸散的燃烧符灰
+          for (let i = 0; i < 10; i++) {
+            const a = i * 0.63 + 0.2;
+            const d = 14 + q * 44;
+            this.rect(i % 2 ? '#ffe078' : '#e0422c', 402 + cos(a) * d, 88 + sin(a) * d * 0.7, 3, 2);
+          }
+          this.g.restore();
+        }
+      }
+      return;
+    }
+
+    // 1 档 · 三清符阵：身前展开青金八卦阵 + 5 张青金灵符扇形齐射 + 三重太清涟漪
+    if (tier === 1) {
+      if (u < 0.54) {
+        this.glow(146, 84, 34 * f, '#5cf3c6', 0.55 * (1 - p * 0.5));
+        this.seal(146, 84, 24 * f, t * 4, '#5cf3c6');
+        for (let i = 0; i < 5; i++) {
+          const j = i - 2;
+          const k = p ** 1.65;
+          const x = 136 + 22 * f + 246 * k;
+          const y = 84 + j * 16 * (1 - k * 0.85) * f + sin(p * PI) * j * 6;
+          const ang = Math.atan2(86 - y, max(24, 404 - x));
+          this.talisman(x, y, ang, 1.05, '#a8ffe0', '#16755d', '#5cf3c6', 28 * p, true, t);
+        }
+      }
+      if (u > 0.445) {
+        this.burst(403, 86, q, '#5cf3c6');
+        this.g.save();
+        this.g.globalAlpha = 1 - q;
+        this.ring(403, 86, 18 + q * 54, '#5cf3c6', 56, 0.82);
+        this.ring(403, 86, 10 + q * 38, '#ffe690', 48, 0.82);
+        this.seal(403, 86, 26 + q * 36, -t * 2.5, '#7affd4');
+        this.g.restore();
+      }
+      return;
+    }
+
+    // 2 档 · 离火焚符：7 张赤金火符连成流火链掠地疾驰 + 拔地而起的离火符柱墙
+    if (tier === 2) {
+      if (u < 0.54) {
+        for (let i = 0; i < 7; i++) {
+          const lp = clamp01((p - i * 0.05) / 0.72);
+          if (lp <= 0) continue;
+          const x = 132 + lp * 274;
+          const y = 92 + sin(lp * 14 + i * 1.4) * (18 * (1 - lp * 0.5)) - (i % 2) * 10;
+          this.glow(x, y, 22, '#ff6a26', 0.55);
+          this.talisman(x, y, sin(lp * 10 + i) * 0.25, 1.1, '#ffcf5c', '#c92318', '#ff6a26', 34 * lp, true, t);
+        }
+        // 流火火星链
+        for (let i = 0; i < 110; i++) {
+          const a = (i * 0.37 + u * 2.2) % 1;
+          this.rect(i % 3 ? '#ff6326' : '#ffef79', 150 + p * 248 - a * 92, 88 + sin(a * 16 + i * 2) * a * 38, 2 + (i % 3), 2);
+        }
+      }
+      if (u > 0.445) {
+        this.burst(403, 88, q, '#ff7733');
+        this.g.save();
+        this.g.globalAlpha = 1 - q;
+        for (let i = 0; i < 20; i++) {
+          const x = 330 + i * 7.5;
+          const h = max(4, (74 + 22 * sin(i * 2.1 + u * 44)) * sin((PI * i) / 20));
+          this.poly('#ff5c22cc', x, 130, x + 11, 130, x + sin(i * 3) * 14 + 6, round(130 - h));
+          this.poly('#ffe68a', x + 2, 129, x + 8, 129, x + 5, round(128 - h * 0.6));
+        }
+        this.ring(403, 131, 28 + 92 * q, '#ff823d', 84, 0.16);
+        this.seal(403, 88, 32 + q * 40, t * 2, '#ffd06b');
+        this.g.restore();
+      }
+      return;
+    }
+
+    // 3 档 · 五雷天心符：高空悬停紫金敕令雷符（安全位于血条下方）+ 4 卫星雷符 + 五道像素天雷轰顶齐劈
+    if (tier === 3) {
+      const skyX = 403;
+      const skyY = 40;
+      if (u < 0.72) {
+        const appear = clamp01(u / 0.24);
+        const fade = u > 0.55 ? clamp01(1 - (u - 0.55) / 0.17) : 1;
+        this.g.save();
+        this.g.globalAlpha = appear * fade;
+        this.glow(skyX, skyY, 44, '#b86bff', 0.65);
+        this.ring(skyX, skyY, 24 + sin(t * 16) * 2.5, '#d79eff', 48, 0.36);
+        // 中心主雷符 + 四角卫星雷符
+        this.talisman(skyX, skyY, PI / 2, 1.25, '#eed2ff', '#5d18a8', '#c98cff', 0, true, t);
+        for (let i = 0; i < 4; i++) {
+          const a = t * 5 + (i * tau) / 4;
+          this.talisman(skyX + cos(a) * 32, skyY + sin(a) * 9, PI / 2, 0.78, '#ffe794', '#7020b8', '#d79eff', 0, false, t);
+        }
+        // 道士发射引雷金符连线至天心雷符
+        if (u < 0.48) {
+          const rx = 136 + p * 265;
+          const ry = 84 - p * 44;
+          this.talisman(rx, ry, -0.2, 1.1, '#ffe696', '#6b1eb5', '#c98cff', 30 * p, true, t);
+          this.bolt(145, 80, skyX, skyY, '#d79eff', t * 22, 2);
+        }
+        this.g.restore();
+      }
+      if (u > 0.445) {
+        this.burst(403, 92, q, '#c98cff');
+        this.g.save();
+        this.g.globalAlpha = 1 - q;
+        // 五道天雷同时从高空雷符劈落
+        const xs = [366, 384, 403, 422, 440];
+        xs.forEach((tx, idx) => {
+          this.bolt(skyX + (idx - 2) * 10, skyY + 4, tx, 130, idx === 2 ? '#e6b8ff' : '#a864ff', t * 28 + idx * 5, idx === 2 ? 4 : 2);
+        });
+        this.ring(403, 130, 26 + 96 * q, '#d79eff', 72, 0.16);
+        this.seal(403, 92, 34 + q * 44, -t * 3, '#e6bdff');
+        this.g.restore();
+      }
+      return;
+    }
+
+    // 4 / 5 / 6 档（必杀 / 超必杀，接在三档太虚止时之后释放！）
+    if (u < 0.58) {
+      this.rect(tier === 6 ? '#14042a7c' : tier === 5 ? '#0a21186a' : '#072e5568', 0, 0, 500, 150);
+    }
+
+    if (tier === 4) {
+      // 4 档 · 太虚镇符：去掉重复星圆，改为「双弧太极星轨飞符 + 贴身十字星芒锁魂」
+      if (u < 0.54) {
+        // 两条优雅的苍蓝星轨拖带
+        for (let k = 0; k < 44; k++) {
+          const s = k / 44;
+          const sx = 128 + s * 270 * clamp01(p * 1.35);
+          const sy1 = 84 - sin(s * PI) * 30;
+          const sy2 = 84 + sin(s * PI) * 26;
+          this.rect(k % 2 ? '#80edff88' : '#ffe69066', sx, sy1, 3, 1);
+          this.rect(k % 2 ? '#66dcea88' : '#ffffff66', sx, sy2, 3, 1);
+        }
+        for (let i = 0; i < 10; i++) {
+          const upper = i % 2 === 0;
+          const lane = floor(i / 2);
+          const lp = clamp01((p - lane * 0.045) / 0.78);
+          if (lp <= 0) continue;
+          const x = 124 + lp * 280;
+          const arc = sin(lp * PI) * (upper ? -32 : 28) + (lane - 2) * 4 * (1 - lp);
+          const y = 84 + arc;
+          const dy = cos(lp * PI) * (upper ? -32 : 28) * PI;
+          const ang = Math.atan2(dy, 280);
+          this.talisman(x, y, ang, 1.1, upper ? '#b8fbff' : '#ffe588', upper ? '#136b8c' : '#c43226', '#80edff', 32 * lp + 10, true, t);
+        }
+      }
+      if (u > 0.445) {
+        this.burst(403, 87, q, '#80edff');
+        this.g.save();
+        this.g.globalAlpha = 1 - q;
+        // 锐利纵横十字星芒锁魂斩
+        const spanX = 56 + q * 48;
+        const spanY = 38 + q * 24;
+        this.line('#80edff', 403 - spanX, 87, 403 + spanX, 87, 5);
+        this.line('#ffffff', 403 - spanX * 0.88, 87, 403 + spanX * 0.88, 87, 2);
+        this.line('#ffe68a', 403, 87 - spanY, 403, 87 + spanY, 4);
+        this.line('#ffffff', 403, 87 - spanY * 0.85, 403, 87 + spanY * 0.85, 2);
+        this.ring(403, 130, 24 + 78 * q, '#80edff', 64, 0.16);
+        for (let j = 0; j < 18; j++) {
+          const a = j * 2.4;
+          const d = (22 + (j % 6) * 16) * sqrt(q);
+          this.talisman(403 + d * cos(a), 87 + d * sin(a) * 0.68, a, 0.68, '#ffe68a', '#16748f', '#80edff', 0, false, t);
+        }
+        this.g.restore();
+      }
+      return;
+    }
+
+    if (tier === 5) {
+      // 5 档 · 九宫封魔阵：去掉重复星圆，改为「地面透视九宫阵 + 9 张巨符高空列阵 + 垂直砸地九道篆文巨柱」
+      if (u < 0.56) {
+        // 妖魔脚下提前亮起透视地面九宫阵网格
+        this.g.save();
+        this.g.globalAlpha = clamp01(u * 2.4);
+        this.ring(403, 130, 76, '#3ee6a8aa', 64, 0.15);
+        this.ring(403, 130, 50, '#ffe074aa', 48, 0.15);
+        for (let g = -1; g <= 1; g += 2) {
+          this.line('#7affc966', 345, 130 + g * 5, 461, 130 + g * 5, 1);
+          this.line('#7affc966', 403 + g * 24, 121, 403 + g * 24, 139, 1);
+        }
+        this.g.restore();
+        // 9 张巨符从道士指尖跃上妖魔高空呈九宫列阵
+        for (let i = 0; i < 9; i++) {
+          const tx = 331 + i * 18;
+          const k = clamp01((p - (i % 3) * 0.045) / 0.72);
+          const x = 128 + (tx - 128) * (k ** 1.25);
+          const y = 78 - sin(k * PI) * 34 - (1 - k) * 4;
+          const targetY = 38 + (i % 2) * 5;
+          const fy = k > 0.72 ? targetY + (y - targetY) * (1 - (k - 0.72) / 0.28) : y;
+          this.talisman(x, fy, k > 0.68 ? PI / 2 : -0.28, 1.12, i % 2 ? '#ffe47d' : '#a8ffe2', '#176652', '#7affc9', 24 * k, true, t);
+        }
+      }
+      if (u > 0.445) {
+        this.burst(403, 87, q, '#7affc9');
+        this.g.save();
+        this.g.globalAlpha = 1 - q * 0.92;
+        // 九道巨型篆文符柱轰然砸落封锁妖魔四周（顶部避开血条）
+        for (let i = 0; i < 9; i++) {
+          const px = 331 + i * 18;
+          const drop = clamp01(q * 3.5 - abs(i - 4) * 0.12);
+          const topY = round(34 + (1 - drop) * 38);
+          if (drop > 0.05) {
+            this.talismanPillar(px, topY, 132, i === 4 ? 9 : 6, i % 2 ? '#ffd95e' : '#3ee6a8', i % 2 ? '#fff4b5' : '#b8ffe8', t);
+          }
+        }
+        // 中央翡翠鎏金天柱爆发
+        const beamW = round((1 - q) * 38);
+        if (beamW > 1) {
+          this.rect('#ffe07477', 403 - beamW / 2, 30, beamW, 104);
+          this.rect('#ffffffbb', 403 - beamW / 4, 30, max(2, beamW / 2), 104);
+        }
+        this.ring(403, 131, 34 + 106 * q, '#7affc9', 88, 0.16);
+        this.g.restore();
+      }
+      return;
+    }
+
+    // 6 档 · 万符归墟（超必杀）：去掉重复星圆与斜白线，改为「紫金天门横裂 + 五行万符奔涌洪流 + 遮天「敕」字神印镇压」
+    const elemCols = ['#ffda56', '#62efad', '#6ecbff', '#ff7766', '#d6a1ff'];
+    if (u < 0.54) {
+      // 妖魔上空撕开紫金天门横裂隙
+      const riftW = round(78 * clamp01(u * 2.6));
+      if (riftW > 2) {
+        this.glow(403, 38, riftW * 0.9, '#b84aff', 0.65);
+        this.poly('#f29effaa', 403 - riftW, 38, 403, 33, 403 + riftW, 38, 403, 43);
+        this.line('#ffffff', 403 - riftW * 0.85, 38, 403 + riftW * 0.85, 38, 2);
+      }
+      // 18 道五行+紫金神符呈宽幅扇面洪流奔涌扑向妖魔
+      for (let i = 0; i < 18; i++) {
+        const j = i - 8.5;
+        const k = p ** 1.55;
+        const x = 122 + 24 * f + 260 * k - abs(j) * 3.5 * (1 - k);
+        const y = 84 + j * 5.8 * (1 - k * 0.72) * f + sin(p * 10 + i * 1.3) * 5 * (1 - k);
+        const ang = Math.atan2(86 - y, max(24, 404 - x));
+        const col = elemCols[i % 5];
+        this.talisman(x, y, ang, i % 3 === 0 ? 1.22 : 0.98, col, '#2b0818', i % 2 ? '#f7a3ff' : '#ffe074', 42 * p + 12, true, t);
+      }
+      // 巨型「敕」字镇魔神印自天门裂隙压下
+      const stampY = 38 + (p ** 1.9) * 50;
+      this.edictStamp(403, stampY, 20, 27, clamp01(p * 1.5), t);
+    }
+    if (u > 0.445) {
+      const y = 88;
+      this.burst(403, y, q, '#f7a3ff');
+      this.g.save();
+      const fade = 1 - q;
+      this.g.globalAlpha = fade;
+      // 紫金天门光柱 + 双色天雷 + 地面五行涟漪 + 外圈飞散五行符
+      const beamW = round(fade * 48);
+      if (beamW > 1) {
+        this.rect('#f09bff66', 403 - beamW / 2, 32, beamW, 102);
+        this.rect('#ffffffbb', 403 - beamW / 4, 32, max(2, beamW / 2), 102);
+      }
+      this.bolt(348, 32, 403, 128, '#ffe074', t * 30, 3);
+      this.bolt(458, 32, 403, 128, '#8cf7ff', t * 30 + 5, 3);
+      for (let i = 0; i < 5; i++) {
+        this.ring(403, 130, 26 + q * (56 + i * 14), elemCols[i], 64, 0.16);
+      }
+      for (let j = 0; j < 14; j++) {
+        const a = j * 2.4;
+        const d = (36 + (j % 4) * 18) * sqrt(q + 0.14);
+        this.talisman(403 + d * cos(a), y + d * sin(a) * 0.58, a, 0.72, elemCols[j % 5], '#240814', '#ffe074', 0, true, t);
+      }
+      // 最前景压轴渲染：清晰可读、安全避开血条的巨型「敕」字镇魔神印！
+      this.edictStamp(403, y, 20 + q * 6, 27 + q * 7, min(1, fade * 1.45), t);
+      this.g.restore();
+    }
+  }
+
+  private drawSwordSpell(tier: number, u: number, t: number): void {
     if (u < 0 || u > 0.88) return;
     const c = CAST_PALETTE[tier] || CAST_PALETTE[0];
     const f = clamp01(u / 0.19);
@@ -1003,9 +1585,10 @@ export class PixelArenaEngine {
 
   /** 每帧由 PixiJS Ticker 调用，自动按战斗 60fps / 待机 30fps 节流并上传 GPU 纹理 */
   render(now: number): void {
+    const effectiveNow = this.qaFreezeNow ?? now;
     const activeFx = Boolean(this.action || this.still || this.proc);
     const minStep = activeFx ? 15 : 31;
-    if (now - this.lastDrawMs < minStep) return;
+    if (this.qaFreezeNow === null && now - this.lastDrawMs < minStep) return;
     this.lastDrawMs = now;
 
     this.g = this.ctx;
@@ -1014,8 +1597,8 @@ export class PixelArenaEngine {
     this.ctx.fillStyle = '#0f1926';
     this.ctx.fillRect(0, 0, 500, 150);
 
-    const t = ((this.still?.start ?? now) - this.pausedMs) / 1000;
-    const u = this.action ? (now - this.action.start) / 1000 : -1;
+    const t = ((this.still?.start ?? effectiveNow) - this.pausedMs) / 1000;
+    const u = this.action ? (effectiveNow - this.action.start) / 1000 : -1;
     const span = (start: number, d: number) => clamp01((u - start) / d);
     const pulse = (a: number, b: number) => sin(PI * span(a, b));
     const slash = pulse(0.13, 0.48);
@@ -1037,15 +1620,21 @@ export class PixelArenaEngine {
     // 2. 8 大秘境实时动态特效层
     this.drawSceneLive(this.sceneId, t);
 
-    // 3. 主角脚影、施法灵阵与分段道士骨骼
+    // 3. 主角脚影、施法聚灵环与玄符/剑修角色动画（玄符道原地稳立抬手施法，无前冲位移）
     this.oval('#081325ab', 93, 134, 28, 3);
     if (u >= 0 && u < 0.7 && this.action) {
       const c = CAST_PALETTE[this.action.tier] || '#ffd45b';
-      this.glow(109, 96, 67, c, 0.44);
-      this.seal(109, 96, 31 + sin(u * 6) * 11, t * 2, c);
-      if (this.action.tier > 1) this.ring(101, 127, 39 + 18 * sin(u * 4), c, 64, 0.2);
+      if (this.characterId === 'xuanfu') {
+        this.glow(93, 126, 36, c, 0.34);
+        this.ring(93, 132, 24 + 8 * sin(u * 5), c, 48, 0.18);
+      } else {
+        this.glow(109, 96, 67, c, 0.44);
+        this.seal(109, 96, 31 + sin(u * 6) * 11, t * 2, c);
+        if (this.action.tier > 1) this.ring(101, 127, 39 + 18 * sin(u * 4), c, 64, 0.2);
+      }
     }
-    this.drawTaoHero(t, 93 + slash * 27 - pain * 10, 134, slash, pain);
+    const heroX = this.characterId === 'xuanfu' ? 93 - pain * 10 : 93 + slash * 27 - pain * 10;
+    this.drawTaoHero(t, heroX, 134, slash, pain, this.action?.tier || 0);
 
     // 4. 10 只原画怪物定制动画
     this.g.save();
@@ -1061,8 +1650,8 @@ export class PixelArenaEngine {
       }
     }
 
-    if (this.proc) this.drawProc(now);
-    if (this.still) this.drawStill(now);
+    if (this.proc) this.drawProc(effectiveNow);
+    if (this.still) this.drawStill(effectiveNow);
     if (this.action) this.drawSpell(this.action.tier, u, t);
     if (this.action?.counter) this.drawCounterFx(activeFoe, u, t);
 

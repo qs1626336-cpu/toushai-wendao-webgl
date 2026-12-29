@@ -1,6 +1,7 @@
 import type {
   BattleState,
   CalcHandResult,
+  CharacterId,
   CharmDef,
   CharmEffect,
   Die,
@@ -65,6 +66,15 @@ export const SCENES = [
 export const SPELLS = [
   '飞剑', '御剑阵', '焚天诀', '紫霄雷剑', '太虚止时', '九天剑域', '万剑归墟',
 ];
+
+export const XUANFU_SPELLS = [
+  '灵符破煞', '三清符阵', '离火焚符', '五雷天心符', '太虚镇符', '九宫封魔阵', '万符归墟',
+];
+
+export function spellNameFor(charId: CharacterId, tier: number): string {
+  const list = charId === 'xuanfu' ? XUANFU_SPELLS : SPELLS;
+  return list[tier] ?? list[0];
+}
 
 export const GRADES = ['凡品', '灵品', '仙品'] as const;
 export const PSEUDO_GRADES = ['伪紫', '伪金', '伪神'] as const;
