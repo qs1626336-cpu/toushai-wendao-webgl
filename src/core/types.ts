@@ -229,6 +229,10 @@ export interface ShopCurio {
 export interface ShopCharmOffer {
   id: number;
   sold: boolean;
+  /** 轨 B：黑市极低概率直出的伪升阶成品（伪紫 / 伪金 / 伪神红，售价 ×1.5，直接购得无需赌概率） */
+  ascended?: boolean;
+  /** 轨 A：同名重逢赌升品失败标记 */
+  failedAscend?: boolean;
   /** 元婴/化神难度偶现修仙贴纸：eternal 不可出售 / fleeting 3 局消散（更便宜） */
   sticker?: 'eternal' | 'fleeting';
   price: number;
@@ -257,7 +261,12 @@ export interface RunState {
   levels: number[];
   heals: number;
   shuangxiu: number;
+  /** 乘胜追击：连续触发必杀（≥1,800）层数，未触发必杀或击败 BOSS 后重置 */
+  chengsheng: number;
+  /** 黑市奇珍货架已开槽位（3..5） */
   shopSlots: number;
+  /** 黑市符箓货架已开槽位（3..4，15 点解锁第 4 格） */
+  shopCharmSlots: number;
   extraDice: Die[];
   /** 焚炉丹已永久焚毁的骰子 ID */
   burnedDieIds: string[];

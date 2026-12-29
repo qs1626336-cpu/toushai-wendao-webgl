@@ -4,12 +4,17 @@ import {
   CHARMS,
   CLEAR_STAGE,
   ENDLESS_WALL_STAGE,
+  ascendChancePct,
   basePool,
   calcHand,
+  chengshengMult,
+  effectiveLuck,
   evaluate,
   fmtHp,
   freshRun,
+  isCharmAscended,
   luck,
+  pseudoPrice,
   stageAt,
 } from '../src/core/rules';
 import { CHARACTER_ORDER, CHARACTERS } from '../src/core/characters';
@@ -222,4 +227,241 @@ test('character mechanics: 玄符道 bonus coins, 灵光刃 5s/3s speed mult, �
   assert.equal(s3.pName, '三带二');
   assert.equal(s3.nextShuangxiu, 5);
   assert.ok(s3.effects.some((e) => e.id === 12 && e.addMult === 5));
+});
+
+test('rebalanced 8 charms: 五行归一, 缩地成寸, 乘胜追击, 藏锋诀, 七星剑, 聚灵葫芦, 阴阳合璧, 清心铃', () => {
+  const dummyState = {
+    prev: '', chain: 0, pair: false, used: 0,
+    bloodBurnedThisHand: false, activeDebuffs: 0, suppressedEl: null, sealedCharmIndex: null,
+  };
+
+  // 1. 五行归一: 3同(含属性三带二)->四同(解锁一元复始), 4同->五同且×1.5
+  const rWx = freshRun('xuanfu', 0);
+  rWx.charms = [17, 14];
+  const threeElemHand = [
+    { id: '火-1', el: '火' as const, n: 1 },
+    { id: '火-3', el: '火' as const, n: 3 },
+    { id: '火-5', el: '火' as const, n: 5 },
+    { id: '水-2', el: '水' as const, n: 2 },
+    { id: '金-2', el: '金' as const, n: 2 },
+  ];
+  const e3 = calcHand(threeElemHand, rWx, dummyState);
+  assert.equal(e3.eName, '四同属性');
+  assert.ok(e3.effects.some((e) => e.id === 14 && e.xMult === 1.5)); // 解锁一元复始
+  assert.equal(e3.effects.some((e) => e.id === 17 && e.xMult > 1), false); // 3同不吃自身×1.5
+
+  const elemFullHand = [
+    { id: '火-1', el: '火' as const, n: 1 },
+    { id: '火-3', el: '火' as const, n: 3 },
+    { id: '火-5', el: '火' as const, n: 5 },
+    { id: '水-2', el: '水' as const, n: 2 },
+    { id: '水-4', el: '水' as const, n: 4 },
+  ];
+  const eFull = calcHand(elemFullHand, rWx, dummyState);
+  assert.equal(eFull.eName, '四同属性'); // 属性三带二同样升格四同
+
+  const fourElemHand = [
+    { id: '火-1', el: '火' as const, n: 1 },
+    { id: '火-3', el: '火' as const, n: 3 },
+    { id: '火-5', el: '火' as const, n: 5 },
+    { id: '火-6', el: '火' as const, n: 6 },
+    { id: '水-6', el: '水' as const, n: 6 },
+  ];
+  const e4 = calcHand(fourElemHand, rWx, dummyState);
+  assert.equal(e4.eName, '五同属性');
+  assert.ok(e4.effects.some((e) => e.id === 17 && e.xMult === 1.5));
+  assert.ok(e4.effects.some((e) => e.id === 14 && e.xMult === 1.5));
+
+  // 2. 缩地成寸 + 3. 七星剑: 5异点化顺 + 顺子×2 + 七星剑任意五行×1.4
+  const rSt = freshRun('xuanfu', 0);
+  rSt.charms = [8, 4];
+  const gapStraight3Elem = [
+    { id: '火-1', el: '火' as const, n: 1 },
+    { id: '火-2', el: '火' as const, n: 2 },
+    { id: '火-3', el: '火' as const, n: 3 },
+    { id: '水-4', el: '水' as const, n: 4 },
+    { id: '金-6', el: '金' as const, n: 6 },
+  ];
+  const sSt = calcHand(gapStraight3Elem, rSt, dummyState);
+  assert.equal(sSt.pName, '顺子');
+  assert.ok(sSt.effects.some((e) => e.id === 8 && e.xMult === 2));
+  assert.ok(sSt.effects.some((e) => e.id === 4 && e.addChips === 30 && e.addMult === 4 && e.xMult === 1.4));
+
+  // 4. 聚灵葫芦: 3/4/5同五行 -> +30/+60/+100点 与 +3/+6/+10倍
+  const rGourd = freshRun('xuanfu', 0);
+  rGourd.charms = [5];
+  const g4 = calcHand(fourElemHand, rGourd, dummyState);
+  assert.ok(g4.effects.some((e) => e.id === 5 && e.addChips === 60 && e.addMult === 6));
+
+  // 5. 阴阳合璧: 全奇/全偶 +50点 +8倍
+  const rYy = freshRun('xuanfu', 0);
+  rYy.charms = [13];
+  const allOddHand = [
+    { id: '火-1', el: '火' as const, n: 1 },
+    { id: '木-1', el: '木' as const, n: 1 },
+    { id: '水-3', el: '水' as const, n: 3 },
+    { id: '金-5', el: '金' as const, n: 5 },
+    { id: '土-5', el: '土' as const, n: 5 },
+  ];
+  const sYy = calcHand(allOddHand, rYy, dummyState);
+  assert.ok(sYy.effects.some((e) => e.id === 13 && e.addChips === 50 && e.addMult === 8));
+
+  // 6. 清心铃: 满血 +25点 +2倍，残血不加
+  const rBell = freshRun('xuanfu', 0);
+  rBell.charms = [20];
+  const bellFull = calcHand(allOddHand, rBell, dummyState);
+  assert.ok(bellFull.effects.some((e) => e.id === 20 && e.addChips === 25 && e.addMult === 2));
+  rBell.hpHalf = rBell.maxHpHalf - 2;
+  const bellHurt = calcHand(allOddHand, rBell, dummyState);
+  assert.equal(bellHurt.effects.some((e) => e.id === 20), false);
+
+  // 7. 藏锋诀（方案 A）: 第 1 手只要剩余 3 颗存骰有对子立刻 ×1.4
+  const engCf = new GameEngine(() => 0.5);
+  engCf.startNewRun('xuanfu', 0);
+  engCf.run.pickedOpening = true;
+  engCf.run.charms = [6];
+  engCf.battle.phase = 'choose';
+  engCf.battle.keep = [
+    { id: 'k1', el: '金', n: 4 },
+    { id: 'k2', el: '木', n: 4 },
+    { id: 'k3', el: '水', n: 1 },
+  ];
+  engCf.battle.fresh = [
+    { id: 'f1', el: '火', n: 6 },
+    { id: 'f2', el: '土', n: 6 },
+    { id: 'f3', el: '金', n: 5 },
+    { id: 'f4', el: '木', n: 5 },
+    { id: 'f5', el: '水', n: 2 },
+  ];
+  engCf.battle.selected = ['f1', 'f2', 'f3', 'f4', 'f5']; // 留下 k1(4), k2(4), k3(1) -> 有对子！
+  const cfOut = engCf.castSelectedHand(1000);
+  assert.ok(cfOut.score.effects.some((e) => e.id === 6 && e.xMult === 1.4));
+
+  // 8. 乘胜追击（方案 A）: 连触发必杀(≥1800) +0.15× 上限×2，断必杀重置，击败 BOSS 重置
+  assert.equal(chengshengMult(0), 1);
+  assert.equal(chengshengMult(1), 1.15);
+  assert.equal(chengshengMult(4), 1.6);
+  assert.equal(chengshengMult(7), 2);
+  assert.equal(chengshengMult(10), 2);
+
+  const engCs = new GameEngine(() => 0.5);
+  engCs.startNewRun('xuanfu', 0);
+  engCs.run.pickedOpening = true;
+  engCs.run.charms = [7, 15, 9];
+  engCs.run.levels = [0, 0, 0, 0, 2, 0];
+  engCs.battle = engCs.createBattleState(4); // Stage 5 (非 BOSS)
+  engCs.battle.phase = 'choose';
+  engCs.battle.enemyHP = 99999;
+  engCs.battle.keep = [
+    { id: 'k1', el: '金', n: 1 },
+    { id: 'k2', el: '木', n: 2 },
+    { id: 'k3', el: '水', n: 3 },
+  ];
+  engCs.battle.fresh = [
+    { id: 'f1', el: '火', n: 6 },
+    { id: 'f2', el: '火', n: 6 },
+    { id: 'f3', el: '火', n: 6 },
+    { id: 'f4', el: '水', n: 5 },
+    { id: 'f5', el: '水', n: 5 },
+  ];
+  engCs.battle.selected = ['f1', 'f2', 'f3', 'f4', 'f5'];
+  const cs1 = engCs.castSelectedHand(1000);
+  assert.ok(cs1.score.total >= 1800);
+  assert.equal(engCs.run.chengsheng, 1);
+
+  // 下一手携带 ×1.15 并击败 Stage 6 BOSS -> 重置为 0
+  engCs.battle = engCs.createBattleState(5); // Stage 6 BOSS
+  engCs.battle.phase = 'choose';
+  engCs.battle.enemyHP = 2000;
+  engCs.battle.keep = [
+    { id: 'k1', el: '金', n: 1 },
+    { id: 'k2', el: '木', n: 2 },
+    { id: 'k3', el: '水', n: 3 },
+  ];
+  engCs.battle.fresh = [
+    { id: 'f1', el: '木', n: 6 },
+    { id: 'f2', el: '木', n: 6 },
+    { id: 'f3', el: '木', n: 6 },
+    { id: 'f4', el: '水', n: 5 },
+    { id: 'f5', el: '水', n: 5 },
+  ];
+  engCs.battle.selected = ['f1', 'f2', 'f3', 'f4', 'f5'];
+  const csBoss = engCs.castSelectedHand(2000);
+  assert.ok(csBoss.score.effects.some((e) => e.id === 7 && e.xMult === 1.15));
+  assert.equal(csBoss.enemyKilled, true);
+  assert.equal(engCs.run.chengsheng, 0);
+});
+
+test('dual-track pseudo ascension & 4th shop charm slot', () => {
+  // 1. Fixed tier rates (45% / 33% / 25%), no pity counter, luck bonus & 60% hard cap
+  const rProb = freshRun('xuanfu', 0);
+  assert.equal(ascendChancePct(0, rProb), 45);
+  assert.equal(ascendChancePct(1, rProb), 33);
+  assert.equal(ascendChancePct(2, rProb), 25);
+  rProb.charms = [18]; // 紫气东来 +1 气运 (+10%)
+  assert.equal(ascendChancePct(0, rProb), 55);
+  assert.equal(ascendChancePct(1, rProb), 43);
+  assert.equal(ascendChancePct(2, rProb), 35);
+  rProb.charmMeta[18] = { level: 1 }; // 伪金·紫气东来 +2 气运 (+20%), capped at 60%
+  assert.equal(effectiveLuck(rProb), 2);
+  assert.equal(ascendChancePct(0, rProb), 60);
+  assert.equal(ascendChancePct(2, rProb), 45);
+
+  // 2. Track A duplicate gamble: fail -> no refund + slot consumed; success -> level=1
+  let roll = 0.99;
+  const eng = new GameEngine(() => roll);
+  eng.startNewRun('xuanfu', 0);
+  eng.run.pickedOpening = true;
+  eng.run.coins = 150;
+  eng.run.charms = [0, 9];
+  eng.openShop();
+  assert.equal(eng.run.shop!.charms.length, 3);
+
+  // Unlock 4th shop charm slot (15 coins)
+  const uRes = eng.unlockShopCharmSlot();
+  assert.equal(uRes.ok, true);
+  assert.equal(eng.run.shopCharmSlots, 4);
+  assert.equal(eng.run.coins, 135);
+  assert.equal(eng.run.shop!.charms.length, 4);
+
+  // Put duplicate 仙品 天地共鸣 (id=9) on shelf and fail gamble (roll=0.99 > 25%)
+  eng.run.shop!.charms[0] = { id: 9, sold: false, price: CHARMS[9].cost };
+  const failRes = eng.buyShopCharm(0);
+  assert.equal(failRes.ok, true);
+  assert.equal(failRes.ascendedHit, false);
+  assert.equal(eng.run.coins, 135 - 26); // no refund
+  assert.equal(eng.run.shop!.charms[0].sold, true);
+  assert.equal(isCharmAscended(eng.run, 9), false);
+
+  // Succeed on next duplicate gamble (roll=0.01 < 25%)
+  roll = 0.01;
+  eng.run.shop!.charms[1] = { id: 9, sold: false, price: CHARMS[9].cost };
+  const hitRes = eng.buyShopCharm(1);
+  assert.equal(hitRes.ok, true);
+  assert.equal(hitRes.ascendedHit, true);
+  assert.equal(isCharmAscended(eng.run, 9), true);
+
+  // 3. Track B rare direct pseudo offer (1.5x price): buy directly without gambling
+  eng.run.shop!.charms[2] = { id: 16, sold: false, ascended: true, price: pseudoPrice(CHARMS[16].cost) };
+  assert.equal(pseudoPrice(CHARMS[16].cost), 39);
+  const bRes = eng.buyShopCharm(2);
+  assert.equal(bRes.ok, true);
+  assert.equal(isCharmAscended(eng.run, 16), true);
+
+  // Verify 伪神·借假修真 adds ×1.25 on two-pair -> full-house
+  const dummyState = {
+    prev: '', chain: 0, pair: false, used: 0,
+    bloodBurnedThisHand: false, activeDebuffs: 0, suppressedEl: null, sealedCharmIndex: null,
+  };
+  const tp = [
+    { id: '1', el: '火' as const, n: 6 },
+    { id: '2', el: '火' as const, n: 6 },
+    { id: '3', el: '火' as const, n: 4 },
+    { id: '4', el: '水' as const, n: 4 },
+    { id: '5', el: '金' as const, n: 2 },
+  ];
+  const scAsc = calcHand(tp, eng.run, dummyState);
+  assert.equal(scAsc.pName, '三带二');
+  assert.ok(scAsc.effects.some((e) => e.id === 16 && e.xMult === 1.25));
+  assert.ok(scAsc.effects.some((e) => e.id === 9 && e.xMult === 1.75));
 });

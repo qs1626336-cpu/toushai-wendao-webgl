@@ -5,11 +5,14 @@ import { dieKey } from './assets';
 import {
   CHARMS,
   CLEAR_STAGE,
+  PSEUDO_GRADES,
   RELICS,
   SPELLS,
   fmtHp,
   fmtMult,
+  isCharmAscended,
   powerOf,
+  pseudoPrice,
   runPool,
   stageAt,
 } from '../core/rules';
@@ -449,8 +452,21 @@ export class BattleScene extends Container {
       { id: 'sp-2', el: '金', n: 5, mark: '玄', origin: '乾坤骰炼化' },
     ];
     this.enter();
-    if (mode === 'shop') {
+    if (mode === 'shop' || mode === 'shop4') {
+      this.engine.run.coins = 72;
+      this.engine.run.charms = [0, 15, 9];
+      this.engine.run.charmMeta[15] = { level: 1 }; // 已升品伪金·万法归宗
+      this.engine.run.shopCharmSlots = mode === 'shop4' ? 4 : 3;
       this.engine.openShop();
+      const baseOffers = [
+        { id: 9, sold: false, price: CHARMS[9].cost }, // 轨 A：同名重逢赌升伪神红
+        { id: 8, sold: false, ascended: true, price: pseudoPrice(CHARMS[8].cost) }, // 轨 B：稀世伪神红直出
+        { id: 17, sold: false, price: CHARMS[17].cost }, // 普通仙品金
+      ];
+      if (mode === 'shop4') {
+        baseOffers.push({ id: 4, sold: false, ascended: true, price: pseudoPrice(CHARMS[4].cost) }); // 第 4 格稀世伪金
+      }
+      this.engine.run.shop!.charms = baseOffers;
       this.engine.run.shop!.curios = [
         { kind: 'scroll', id: 0, sold: false },
         { kind: 'scroll', id: 1, sold: false },
@@ -1076,9 +1092,16 @@ export class BattleScene extends Container {
       slot.position.set(sx, sy);
 
       const cg = new Graphics();
+      const isAsc = cid !== undefined && isCharmAscended(run, cid);
+      const ascBorder = cid !== undefined && isAsc
+        ? [0xd09cff, 0xffd25e, 0xff5a66][CHARMS[cid].tier]
+        : PALETTE.goldMid;
+      const ascFill = cid !== undefined && isAsc
+        ? [0x1c172b, 0x241d11, 0x2b1218][CHARMS[cid].tier]
+        : 0x162129;
       drawStonePanel(cg, 0, 0, cSlotW, 102, {
-        fill: cid !== undefined ? (sealed ? 0x2a1822 : 0x162129) : 0x11191f,
-        border: sealed ? PALETTE.crimson : cid !== undefined ? PALETTE.goldMid : 0x45565f,
+        fill: cid !== undefined ? (sealed ? 0x2a1822 : ascFill) : 0x11191f,
+        border: sealed ? PALETTE.crimson : cid !== undefined ? ascBorder : 0x45565f,
         rivets: false,
       });
       if (cid === undefined) {
@@ -1097,8 +1120,18 @@ export class BattleScene extends Container {
         sp.alpha = sealed ? 0.35 : 1;
         slot.addChild(sp);
 
-        const lv = run.charmMeta[cid]?.level || 0;
-        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2) + (lv ? `+${lv}` : ''), 14, sealed ? PALETTE.crimson : 0xf5e1b5, { bold: true });
+        if (isAsc && !sealed) {
+          const badgeCol = [0xd09cff, 0xffd25e, 0xff5a66][def.tier];
+          const bgB = new Graphics();
+          bgB.rect(cSlotW - 34, 4, 30, 15).fill({ color: [0x45276b, 0x6b4a14, 0x7c1926][def.tier] });
+          bgB.rect(cSlotW - 34, 4, 30, 15).stroke({ color: badgeCol, width: 1 });
+          const bt = makeText(PSEUDO_GRADES[def.tier], 10, 0xfff2d2, { bold: true });
+          bt.anchor.set(0.5);
+          bt.position.set(cSlotW - 19, 11.5);
+          slot.addChild(bgB, bt);
+        }
+
+        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2), 14, sealed ? PALETTE.crimson : isAsc ? ascBorder : 0xf5e1b5, { bold: true });
         nm.anchor.set(0.5, 0);
         nm.position.set(cSlotW * 0.5, 106);
         slot.addChild(nm);
@@ -2645,9 +2678,6 @@ export class BattleScene extends Container {
     this.hiddenDieIds.clear();
     this.formulaOverride = null;
     this.noteOverride = null;
-    if (this.engine.battle.pair && this.engine.run.charms.includes(6)) {
-      this.showToast('藏锋诀  下次出手总倍率 ×1.5', 2.0);
-    }
   }
 
   /** 1:1 复刻 v14.2 `stageClearCurtain()`：过关全屏黑幕 + 金钱袋逐点跳涨 + 18 颗金星！ */

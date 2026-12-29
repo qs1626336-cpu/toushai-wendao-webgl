@@ -21,19 +21,25 @@ import {
   CLEAR_STAGE,
   RELICS,
   SCROLLS,
+  ascendChancePct,
   calcHand,
-  charmChoices,
+  charmGradeLabel,
+  charmSellValue,
   curioChoices,
   dieCount,
   effectiveLuck,
   effectiveResist,
   freshRun,
   healCost,
+  isCharmAscended,
   luck,
   makeSpiritDie,
+  nextCharmSlotCost,
   nextSlotCost,
+  powerOf,
   runPool,
   sellValue,
+  shopCharmOffers,
   shuffle,
   stageAt,
   transformDice,
@@ -96,6 +102,8 @@ export class GameEngine {
   resumeSavedRun(): boolean {
     const saved = loadRunCheckpoint();
     if (!saved) return false;
+    if (typeof saved.chengsheng !== 'number') saved.chengsheng = 0;
+    if (typeof saved.shopCharmSlots !== 'number') saved.shopCharmSlots = 3;
     this.run = saved;
     this.handHistory = [];
     this.battle = this.createBattleState(saved.stageIndex);
@@ -133,7 +141,7 @@ export class GameEngine {
     const st = stageAt(index, this.run.realm);
 
     let maxDraw = 2 + diff.redrawDelta + ch.extraRedraw;
-    if (this.run.charms.includes(3)) maxDraw += 1; // 回风符
+    if (this.run.charms.includes(3)) maxDraw += isCharmAscended(this.run, 3) ? 2 : 1; // 回风符（伪紫 +2）
     if (this.run.characterId === 'xuanfu' && this.run.realm >= 2) maxDraw += 1; // 元婴玄符道+1重摇
     maxDraw = Math.max(1, maxDraw);
 
@@ -213,8 +221,9 @@ export class GameEngine {
     this.run.immuneCount += 1;
     let extra = '';
     if (this.run.charms.includes(20)) {
-      this.run.coins += 3;
-      extra += '（清心铃 +3点）';
+      const bellGain = isCharmAscended(this.run, 20) ? 4 : 3;
+      this.run.coins += bellGain;
+      extra += `（清心铃 +${bellGain}点）`;
     }
     if (this.run.characterId === 'xuanfu' && this.run.realm >= 1) {
       this.run.coins += 2;
@@ -550,14 +559,21 @@ export class GameEngine {
     const events: string[] = [];
     const st = this.currentStage();
 
-    // 出手揭晓黑气骰真身
+    // 出手揭晓黑气骰真身，并预先计算留在桌上的 3 颗存骰（供藏锋诀方案 A 当手即时判定）
     const keptSnapshot = this.battle.keep.map((d) => this.visibleDie(d));
     const freshSnapshot = this.battle.fresh.map((d) => this.visibleDie(d));
     for (const d of this.battle.fresh) { d.blinded = false; d.blindedMode = undefined; }
     const hand = this.selectedDice();
+    const leftToRight = [4, 3, 0, 2, 1].map((i) => this.battle.fresh[i]).filter(Boolean);
+    const kept = this.battle.keep
+      .concat(leftToRight)
+      .filter((d) => !this.battle.selected.includes(d.id))
+      .slice(0, 3)
+      .map((d) => ({ ...d, blinded: false, blindedMode: undefined, locked: false }));
+    const remainingPair = dieCount(kept, 'n') >= 2;
     const elapsedMs = this.battle.turnReadyAt > 0 ? Math.max(0, nowMs - this.battle.turnReadyAt) : 99999;
 
-    const score = calcHand(hand, this.run, this.battle, { elapsedMs, rng: this.rng });
+    const score = calcHand(hand, this.run, this.battle, { elapsedMs, rng: this.rng, remainingPair });
 
     // BOSS「禁复无常」检查
     const ignoreBossSuppress =
@@ -601,13 +617,6 @@ export class GameEngine {
     }
 
     // 未打出的 3 颗回存
-    const leftToRight = [4, 3, 0, 2, 1].map((i) => this.battle.fresh[i]).filter(Boolean);
-    const kept = this.battle.keep
-      .concat(leftToRight)
-      .filter((d) => !this.battle.selected.includes(d.id))
-      .slice(0, 3)
-      .map((d) => ({ ...d, blinded: false, blindedMode: undefined, locked: false }));
-
     this.battle.keep = kept;
     this.battle.fresh = [];
     this.battle.selected = [];
@@ -615,7 +624,7 @@ export class GameEngine {
     this.battle.bloodBurnedThisHand = false;
     this.battle.prev = score.pName;
     this.battle.chain = score.chain;
-    this.battle.pair = dieCount(kept, 'n') >= 2;
+    this.battle.pair = remainingPair;
     const prevShuangxiu = this.run.shuangxiu || 0;
     if (score.nextShuangxiu !== prevShuangxiu) {
       this.run.shuangxiu = score.nextShuangxiu;
@@ -686,6 +695,8 @@ export class GameEngine {
           meta.ttl = (meta.ttl ?? 3) - 1;
           if (meta.ttl <= 0) {
             this.run.charms = this.run.charms.filter((x) => x !== id);
+            if (id === 7) this.run.chengsheng = 0;
+            if (id === 12) this.run.shuangxiu = 0;
             delete this.run.charmMeta[id];
             events.push(`易逝符箓【${CHARMS[id]?.name}】灵气散尽化烟`);
           }
@@ -752,6 +763,20 @@ export class GameEngine {
       }
     }
 
+    // 乘胜追击（方案 A）：连续触发必杀（单手 ≥1,800，含超必杀）每次 +0.15×（上限 ×2），断必杀或击败 BOSS 后重置
+    if (this.run.charms.includes(7)) {
+      const prevCs = this.run.chengsheng || 0;
+      if (enemyKilled && st.boss) {
+        this.run.chengsheng = 0;
+        if (prevCs > 0) events.push('过境斩魔：乘胜追击层数重置');
+      } else if (powerOf(score.total) >= 4) {
+        this.run.chengsheng = Math.min(10, prevCs + 1);
+      } else {
+        this.run.chengsheng = 0;
+        if (prevCs > 0) events.push('必杀中断：乘胜追击重置');
+      }
+    }
+
     const newAchievements = evaluateAchievements(this.profile, this.run, clearedMainNow);
     this.handHistory.push({
       kept: keptSnapshot,
@@ -786,17 +811,7 @@ export class GameEngine {
 
   openShop(): ShopState {
     const diff = getDifficulty(this.run.realm);
-    const ids = charmChoices(this.run.charms, 3, this.rng);
-    const charms = ids.map((id) => {
-      const def = CHARMS[id];
-      let sticker: 'eternal' | 'fleeting' | undefined;
-      let price = def.cost;
-      if (diff.enableStickers && this.rng() < 0.25) {
-        sticker = this.rng() < 0.5 ? 'eternal' : 'fleeting';
-        price = Math.max(10, price - 4);
-      }
-      return { id, sold: false, sticker, price };
-    });
+    const charms = shopCharmOffers(this.run, this.run.shopCharmSlots || 3, diff.enableStickers, [], this.rng);
     const curios = curioChoices(this.run.shopSlots, [], this.rng);
     const shop: ShopState = {
       charms,
@@ -811,12 +826,61 @@ export class GameEngine {
     return shop;
   }
 
-  buyShopCharm(offerIdx: number, replaceCharmId?: number): { ok: boolean; msg: string } {
+  buyShopCharm(offerIdx: number, replaceCharmId?: number): { ok: boolean; msg: string; ascendedHit?: boolean } {
     const shop = this.run.shop;
     if (!shop) return { ok: false, msg: '黑市未开启' };
     const offer = shop.charms[offerIdx];
     if (!offer || offer.sold) return { ok: false, msg: '该符箓已售罄' };
 
+    const def = CHARMS[offer.id];
+    const alreadyOwned = this.run.charms.includes(offer.id);
+
+    // 情况 1 & 2：刷到已持有同名符箓（轨 A 原价赌升品 / 轨 B 1.5 倍直出伪阶成品稳升）
+    if (alreadyOwned) {
+      if (isCharmAscended(this.run, offer.id)) {
+        return { ok: false, msg: `【${def.name}】已达最高伪升阶` };
+      }
+      if (this.run.coins < offer.price) {
+        return { ok: false, msg: `购买点不足（需 ${offer.price} 点）` };
+      }
+      this.run.coins -= offer.price;
+      offer.sold = true;
+
+      if (offer.ascended) {
+        // 轨 B 伪阶成品直升：100% 稳升，不消耗全局失败保底
+        const meta = (this.run.charmMeta[offer.id] = this.run.charmMeta[offer.id] || {});
+        meta.level = 1;
+        this.persist();
+        return {
+          ok: true,
+          ascendedHit: true,
+          msg: `奇遇直升！【${def.name}】晋升为【${charmGradeLabel(def.tier, true)}】！`,
+        };
+      }
+
+      // 轨 A 重逢赌升品：固定概率（凡 45% / 紫 33% / 金 25%，无保底），仅此 1 次机会，失败不返钱
+      const pct = ascendChancePct(def.tier, this.run);
+      const hit = this.rng() * 100 < pct;
+      if (hit) {
+        const meta = (this.run.charmMeta[offer.id] = this.run.charmMeta[offer.id] || {});
+        meta.level = 1;
+        this.persist();
+        return {
+          ok: true,
+          ascendedHit: true,
+          msg: `升品成功（${pct}%）！【${def.name}】晋升为【${charmGradeLabel(def.tier, true)}】！`,
+        };
+      }
+      offer.failedAscend = true;
+      this.persist();
+      return {
+        ok: true,
+        ascendedHit: false,
+        msg: `升品未成（${pct}%），购买点不予返还`,
+      };
+    }
+
+    // 情况 3：购入未持有的新符（普通或 1.5 倍直出伪阶成品）
     let discount = 0;
     if (this.run.charms.length >= 3) {
       if (replaceCharmId === undefined || !this.run.charms.includes(replaceCharmId)) {
@@ -825,7 +889,7 @@ export class GameEngine {
       if (this.run.charmMeta[replaceCharmId]?.sticker === 'eternal') {
         return { ok: false, msg: '心魔绑定符不可替换或出售' };
       }
-      discount = sellValue(CHARMS[replaceCharmId].cost);
+      discount = charmSellValue(replaceCharmId, isCharmAscended(this.run, replaceCharmId));
     }
 
     const netCost = Math.max(0, offer.price - discount);
@@ -835,19 +899,22 @@ export class GameEngine {
     if (replaceCharmId !== undefined) {
       const idx = this.run.charms.indexOf(replaceCharmId);
       if (idx >= 0) this.run.charms.splice(idx, 1);
+      if (replaceCharmId === 7) this.run.chengsheng = 0;
       if (replaceCharmId === 12) this.run.shuangxiu = 0;
       delete this.run.charmMeta[replaceCharmId];
     }
     this.run.charms.push(offer.id);
-    if (offer.sticker) {
+    if (offer.ascended || offer.sticker) {
       this.run.charmMeta[offer.id] = {
+        level: offer.ascended ? 1 : undefined,
         sticker: offer.sticker,
         ttl: offer.sticker === 'fleeting' ? 3 : undefined,
       };
     }
     offer.sold = true;
     this.persist();
-    return { ok: true, msg: `购入【${CHARMS[offer.id].name}】！` };
+    const tag = offer.ascended ? `【${charmGradeLabel(def.tier, true)}】` : '';
+    return { ok: true, ascendedHit: offer.ascended, msg: `购入${tag}【${def.name}】！` };
   }
 
   sellCharm(charmId: number): { ok: boolean; msg: string } {
@@ -855,8 +922,9 @@ export class GameEngine {
     if (this.run.charmMeta[charmId]?.sticker === 'eternal') {
       return { ok: false, msg: '心魔绑定符无法出售' };
     }
-    const refund = sellValue(CHARMS[charmId].cost);
+    const refund = charmSellValue(charmId, isCharmAscended(this.run, charmId));
     this.run.charms = this.run.charms.filter((id) => id !== charmId);
+    if (charmId === 7) this.run.chengsheng = 0;
     if (charmId === 12) this.run.shuangxiu = 0;
     delete this.run.charmMeta[charmId];
     this.run.coins += refund;
@@ -971,19 +1039,32 @@ export class GameEngine {
     if (this.run.coins < shop.refreshCost) return { ok: false, msg: `购买点不足（需 ${shop.refreshCost} 点）` };
     this.run.coins -= shop.refreshCost;
     const diff = getDifficulty(this.run.realm);
-    const ids = charmChoices(this.run.charms, 3, this.rng);
-    shop.charms = ids.map((id) => {
-      const def = CHARMS[id];
-      const sticker = diff.enableStickers && this.rng() < 0.25
-        ? (this.rng() < 0.5 ? 'eternal' : 'fleeting')
-        : undefined;
-      return { id, sold: false, sticker, price: sticker ? Math.max(10, def.cost - 4) : def.cost };
-    });
+    shop.charms = shopCharmOffers(this.run, this.run.shopCharmSlots || 3, diff.enableStickers, [], this.rng);
     shop.curios = curioChoices(this.run.shopSlots, [], this.rng);
     shop.refreshes += 1;
     shop.refreshCost += 2;
     this.persist();
     return { ok: true, msg: '黑市货架已刷新！' };
+  }
+
+  unlockShopCharmSlot(): { ok: boolean; msg: string } {
+    const shop = this.run.shop;
+    const cost = nextCharmSlotCost(this.run);
+    if (!shop || cost === null) return { ok: false, msg: '符箓货架已全部解锁' };
+    if (this.run.coins < cost) return { ok: false, msg: `购买点不足（需 ${cost} 点）` };
+    this.run.coins -= cost;
+    this.run.shopCharmSlots = 4;
+    const diff = getDifficulty(this.run.realm);
+    const extra = shopCharmOffers(
+      this.run,
+      1,
+      diff.enableStickers,
+      shop.charms.map((c) => c.id),
+      this.rng,
+    );
+    shop.charms.push(...extra);
+    this.persist();
+    return { ok: true, msg: '解锁第 4 格符箓货架！' };
   }
 
   unlockShopSlot(): { ok: boolean; msg: string } {

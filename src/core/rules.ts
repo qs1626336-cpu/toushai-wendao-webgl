@@ -13,6 +13,7 @@ import type {
   RelicDef,
   RunState,
   ScrollDef,
+  ShopCharmOffer,
   ShopCurio,
   StageInfo,
   VictoryReceipt,
@@ -66,11 +67,49 @@ export const SPELLS = [
 ];
 
 export const GRADES = ['凡品', '灵品', '仙品'] as const;
+export const PSEUDO_GRADES = ['伪紫', '伪金', '伪神'] as const;
 export const PRICE: [number, number, number] = [16, 21, 26];
 export const RELIC_PRICE: [number, number, number] = [14, 19, 25];
 export const HEAL_BASE = 14;
 export const HEAL_STEP = 3;
 export const SLOT_UNLOCK_COST = [5, 8];
+export const CHARM_SLOT_UNLOCK_COST = 15;
+/** 轨 B：商店每格抽中对应品阶后，直接变异为伪升阶成品的小概率（品阶越高越稀有） */
+export const PSEUDO_DIRECT_CHANCE: [number, number, number] = [0.08, 0.05, 0.03];
+/** 轨 A：同名重逢赌升品固定基础概率（无保底；凡 45% / 紫 33% / 金 25%），受气运加成且全游总封顶 60% */
+export const ASCEND_BASE_PCT: Record<0 | 1 | 2, number> = {
+  0: 45,
+  1: 33,
+  2: 25,
+};
+export const ASCEND_RATE_CAP = 60;
+
+export function pseudoPrice(baseCost: number): number {
+  return Math.round(baseCost * 1.5);
+}
+
+export function charmGradeLabel(tier: 0 | 1 | 2, ascended: boolean): string {
+  return ascended ? PSEUDO_GRADES[tier] : GRADES[tier];
+}
+
+export function charmSellValue(charmId: number, ascended: boolean): number {
+  const base = CHARMS[charmId]?.cost ?? 16;
+  return sellValue(ascended ? pseudoPrice(base) : base);
+}
+
+export function isCharmAscended(owner: RunState, charmId: number): boolean {
+  return (owner.charmMeta?.[charmId]?.level || 0) >= 1;
+}
+
+export function ascendChancePct(tier: 0 | 1 | 2, owner: RunState): number {
+  const base = ASCEND_BASE_PCT[tier];
+  const luckBonus = effectiveLuck(owner) * 10;
+  return Math.min(ASCEND_RATE_CAP, base + luckBonus);
+}
+
+export function nextCharmSlotCost(owner: RunState): number | null {
+  return (owner.shopCharmSlots || 3) < 4 ? CHARM_SLOT_UNLOCK_COST : null;
+}
 
 export function fmtMult(m: number): string {
   return Number.isInteger(m) ? String(m) : String(+m.toFixed(2));
@@ -336,24 +375,24 @@ export const CHARMS: CharmDef[] = (
     ['三花聚顶', 0, '三同点或三带二 +3 倍率；四同点或五同点 +5 倍率。'],
     ['五气朝元', 0, '凑齐金、木、水、火、土时，+30 基础点、+3 倍率。'],
     ['回风符', 0, '每局多 1 次重摇，合计 +1 次。'],
-    ['七星剑', 1, '顺子 +4 倍率；同时五行齐全时，总倍率再 ×1.5。'],
-    ['聚灵葫芦', 1, '同一五行最多有 3、4、5 颗时，分别 +2、+4、+7 倍率。'],
-    ['藏锋诀', 1, '留下的 3 颗存骰有相同点数时，下一手总倍率 ×1.5。'],
-    ['乘胜追击', 1, '连续打出相同点数牌型，每手 +2 倍率，最高 +6 倍率。散点或换局中断。'],
-    ['缩地成寸', 2, '五颗点数互不相同，就按顺子结算。'],
+    ['七星剑', 1, '顺子 +30 基础点、+4 倍率；同时触发任意五行牌型时，总倍率再 ×1.4。'],
+    ['聚灵葫芦', 1, '同一五行最多有 3、4、5 颗时，分别 +30点+3倍、+60点+6倍、+100点+10倍。'],
+    ['藏锋诀', 1, '出牌后留在桌上的 3 颗存骰中有相同点数时，本手总倍率 ×1.4。'],
+    ['乘胜追击', 1, '连续触发必杀（单手 ≥1,800，含超必杀），每次独立倍率 +0.15×（上限 ×2）；断必杀或击败 BOSS 后重置。'],
+    ['缩地成寸', 2, '五颗点数互不相同按顺子结算；打出顺子时，总倍率 ×2。'],
     ['天地共鸣', 2, '触发复合牌型时，最终总倍率 ×1.5。'],
     ['六阳真火', 0, '计分骰中每有 1 颗 5 点或 6 点，+15 基础点、+1 倍率。'],
     ['聚宝盆', 0, '当前每持有 10 购买点，出手 +2 倍率（最高 +10 倍率）。'],
     ['双修功', 1, '每次打出两对永久 +1 倍率（仅两对生效，含借假修真）；若中途打出其他牌型，累积倍率减半。'],
-    ['阴阳合璧', 1, '打出的 5 颗骰子全为奇数或全为偶数时，+40 基础点、+6 倍率。'],
+    ['阴阳合璧', 1, '打出的 5 颗骰子全为奇数或全为偶数时，+50 基础点、+8 倍率。'],
     ['一元复始', 1, '打出属性三带二、四同属性或五同属性时，总倍率 ×1.5。'],
     ['万法归宗', 1, '打出三带二时总倍率 ×1.5；四同点或五同点时总倍率 ×2。'],
     ['借假修真', 2, '打出两对时，直接按三带二结算。'],
-    ['五行归一', 2, '手牌凑出 4 颗同五行时，直接按五同属性结算。'],
+    ['五行归一', 2, '手牌凑出 3 颗同五行按四同属性结算，4 颗同五行按五同属性结算；打出五同属性时总倍率 ×1.5。'],
     // 终极版气运 & 抗性体系新符（IDs 18..20）
     ['紫气东来', 1, '全局气运 +1（所有正向概率分子 +1，如 1/4→2/4、1/2→必中）。'],
     ['孤注一掷', 2, '每次出手 1/3 概率（受气运加成）触发天雷绝杀，总倍率 ×3！', [1, 3]],
-    ['清心铃', 0, '道心抗性 +30%；每次成功免疫 BOSS 负面时反赚 +3 购买点。'],
+    ['清心铃', 0, '道心抗性 +30%，免疫 BOSS 负面反赚 +3 购买点；满血出手时 +25 基础点、+2 倍率。'],
   ] as Array<[string, 0 | 1 | 2, string, [number, number]?]>
 ).map(([name, tier, desc, chance], id) => ({
   id,
@@ -363,6 +402,34 @@ export const CHARMS: CharmDef[] = (
   desc,
   chance,
 }));
+
+export const CHARM_ASCENDED_DESC: Record<number, string> = {
+  0: '一对 +30 基础点、+2 倍率；两对 +45 基础点、+3 倍率。',
+  1: '三同点或三带二 +4 倍率；四同点或五同点 +7 倍率。',
+  2: '凑齐金、木、水、火、土时，+45 基础点、+4 倍率。',
+  3: '每局多 2 次重摇，合计 +2 次。',
+  4: '顺子 +45 基础点、+5 倍率；同时触发任意五行牌型时，总倍率再 ×1.55。',
+  5: '同一五行最多有 3、4、5 颗时，分别 +40点+4倍、+80点+8倍、+130点+13倍。',
+  6: '出牌后留在桌上的 3 颗存骰中有相同点数时，本手总倍率 ×1.6。',
+  7: '连续触发必杀（单手 ≥1,800，含超必杀），每次独立倍率 +0.18×（上限 ×2.25）；断必杀或击败 BOSS 后重置。',
+  8: '五颗点数互不相同按顺子结算；打出顺子时，总倍率 ×2.35。',
+  9: '触发复合牌型时，最终总倍率 ×1.75。',
+  10: '计分骰中每有 1 颗 5 点或 6 点，+25 基础点、+1 倍率。',
+  11: '当前每持有 10 购买点，出手 +2 倍率（最高 +14 倍率）。',
+  12: '每次打出两对永久 +1 倍率（含借假修真），生效时额外固定 +4 倍率；若中途打出其他牌型，累积倍率减半。',
+  13: '打出的 5 颗骰子全为奇数或全为偶数时，+70 基础点、+11 倍率。',
+  14: '打出属性三带二、四同属性或五同属性时，总倍率 ×1.7。',
+  15: '打出三带二时总倍率 ×1.7；四同点或五同点时总倍率 ×2.3。',
+  16: '打出两对时直接按三带二结算，且本手总倍率 ×1.25。',
+  17: '手牌凑出 3 颗同五行按四同属性结算，4 颗同五行按五同属性结算；打出五同属性时总倍率 ×1.8。',
+  18: '全局气运 +2（所有正向概率分子 +2）。',
+  19: '每次出手 1/3 概率（受气运加成）触发天雷绝杀，总倍率 ×3.6！',
+  20: '道心抗性 +40%，免疫 BOSS 负面反赚 +4 购买点；满血出手时 +35 基础点、+3 倍率。',
+};
+
+export function charmDisplayDesc(id: number, ascended: boolean): string {
+  return ascended ? (CHARM_ASCENDED_DESC[id] ?? CHARMS[id]?.desc ?? '') : (CHARMS[id]?.desc ?? '');
+}
 
 export const SCROLLS: ScrollDef[] = (
   [
@@ -418,7 +485,7 @@ export function effectiveLuck(owner: RunState): number {
   const ch = getCharacter(owner.characterId);
   let luckVal = ch.baseLuck + (owner.bonusLuck || 0);
   if (owner.characterId === 'tianji' && owner.realm >= 3) luckVal += 1; // 化神天机卦气运+2
-  if (owner.charms.includes(18)) luckVal += 1; // 紫气东来
+  if (owner.charms.includes(18)) luckVal += isCharmAscended(owner, 18) ? 2 : 1; // 紫气东来（伪金 +2）
   return luckVal;
 }
 
@@ -429,7 +496,7 @@ export function effectiveResist(owner: RunState): number {
     if (owner.realm >= 3) res = Math.max(res, 0.5);
     else if (owner.realm >= 1) res = Math.max(res, 0.35);
   }
-  if (owner.charms.includes(20)) res += 0.3; // 清心铃
+  if (owner.charms.includes(20)) res += isCharmAscended(owner, 20) ? 0.4 : 0.3; // 清心铃（伪紫 +40%）
   return Math.min(0.85, res);
 }
 
@@ -451,7 +518,9 @@ export function freshRun(
     levels: [0, 0, 0, 0, 0, 0],
     heals: 0,
     shuangxiu: 0,
+    chengsheng: 0,
     shopSlots: 3,
+    shopCharmSlots: 3,
     extraDice: [],
     burnedDieIds: [],
     elemBonusChips: { 金: 0, 木: 0, 水: 0, 火: 0, 土: 0 },
@@ -546,10 +615,20 @@ export function dieMarkBonus(d: Die): DieMarkBonus {
   return { addChips, addMult, xMult, has: Boolean(addChips || addMult || xMult !== 1) };
 }
 
+export function chengshengMult(stacks: number, lvBonus = 0): number {
+  if (stacks <= 0) return 1;
+  const asc = lvBonus >= 1;
+  const cap = asc ? 2.25 : 2;
+  const step = asc ? 0.18 : 0.15;
+  return Math.min(cap, +(1 + stacks * step).toFixed(2));
+}
+
 export interface CalcHandOptions {
   elapsedMs?: number;
   rng?: () => number;
   previewOnly?: boolean;
+  /** 藏锋诀（方案 A）：出牌后留在桌上的 3 颗存骰是否含有相同点数 */
+  remainingPair?: boolean;
 }
 
 export function calcHand(
@@ -594,11 +673,18 @@ export function calcHand(
     r.pMult = POINT.full[2];
     effects.push({ id: 16, addChips: 0, addMult: 0, xMult: 1, label: '化作三带二', kind: 'charm' });
   }
-  if (activeCharms.includes(17) && r.eName === '四同属性') {
-    r.eName = '五同属性';
-    r.eScore = ELEM.five[1];
-    r.eMult = ELEM.five[2];
-    effects.push({ id: 17, addChips: 0, addMult: 0, xMult: 1, label: '化作五同', kind: 'charm' });
+  if (activeCharms.includes(17)) {
+    if (r.eName === '三同属性' || r.eName === '属性三带二') {
+      r.eName = '四同属性';
+      r.eScore = ELEM.four[1];
+      r.eMult = ELEM.four[2];
+      effects.push({ id: 17, addChips: 0, addMult: 0, xMult: 1, label: '化作四同', kind: 'charm' });
+    } else if (r.eName === '四同属性') {
+      r.eName = '五同属性';
+      r.eScore = ELEM.five[1];
+      r.eMult = ELEM.five[2];
+      effects.push({ id: 17, addChips: 0, addMult: 0, xMult: 1, label: '化作五同', kind: 'charm' });
+    }
   }
   if (effects.length) {
     const hasE = r.eName !== '无有效五行牌型';
@@ -647,71 +733,93 @@ export function calcHand(
       : Math.floor(prevShuangxiu / 2);
 
   const luckVal = effectiveLuck(owner);
+  const cangfengReady = opts?.remainingPair ?? state.pair;
   const rawEffects: CharmEffect[] = [];
 
   for (const id of activeCharms) {
-    const lvBonus = owner.charmMeta?.[id]?.level || 0; // 淬炼升品加成
+    const asc = (owner.charmMeta?.[id]?.level || 0) >= 1; // 伪升阶（凡→伪紫 / 紫→伪金 / 金→伪神红）
     let addChips = 0;
     let addMult = 0;
     let xMult = 1;
     let label = '';
     switch (id) {
       case 0:
-        if (r.pName === '一对') { addChips = 20 + lvBonus * 10; addMult = 1 + lvBonus; }
-        else if (r.pName === '两对') { addChips = 30 + lvBonus * 15; addMult = 2 + lvBonus; }
+        if (r.pName === '一对') { addChips = asc ? 30 : 20; addMult = asc ? 2 : 1; }
+        else if (r.pName === '两对') { addChips = asc ? 45 : 30; addMult = asc ? 3 : 2; }
         break;
       case 1:
-        if (['三同点', '三带二'].includes(r.pName)) addMult = 3 + lvBonus;
-        else if (['四同点', '五同点'].includes(r.pName)) addMult = 5 + lvBonus * 2;
+        if (['三同点', '三带二'].includes(r.pName)) addMult = asc ? 4 : 3;
+        else if (['四同点', '五同点'].includes(r.pName)) addMult = asc ? 7 : 5;
         break;
       case 2:
-        if (r.eName === '五行齐全') { addChips = 30 + lvBonus * 15; addMult = 3 + lvBonus; }
+        if (r.eName === '五行齐全') { addChips = asc ? 45 : 30; addMult = asc ? 4 : 3; }
         break;
       case 4:
         if (r.pName === '顺子') {
-          addMult = 4 + lvBonus;
-          if (r.eName === '五行齐全') xMult = 1.5;
+          addChips = asc ? 45 : 30;
+          addMult = asc ? 5 : 4;
+          if (r.eName !== '无有效五行牌型') xMult = asc ? 1.55 : 1.4;
         }
         break;
       case 5:
-        addMult = [0, 0, 0, 2, 4, 7][top] + (top >= 3 ? lvBonus : 0);
+        if (top >= 3) {
+          addChips = (asc ? [0, 0, 0, 40, 80, 130] : [0, 0, 0, 30, 60, 100])[top];
+          addMult = (asc ? [0, 0, 0, 4, 8, 13] : [0, 0, 0, 3, 6, 10])[top];
+        }
         break;
       case 6:
-        if (state.pair) xMult = +(1.5 + lvBonus * 0.25).toFixed(2);
+        if (cangfengReady) xMult = asc ? 1.6 : 1.4;
         break;
-      case 7:
-        addMult = (2 + lvBonus) * chain;
+      case 7: {
+        const csStacks = owner.chengsheng || 0;
+        if (csStacks > 0) xMult = chengshengMult(csStacks, asc ? 1 : 0);
+        break;
+      }
+      case 8:
+        if (r.pName === '顺子') xMult = asc ? 2.35 : 2;
         break;
       case 9:
-        if (r.combo) xMult = +(1.5 + lvBonus * 0.25).toFixed(2);
+        if (r.combo) xMult = asc ? 1.75 : 1.5;
         break;
       case 10:
-        if (highPips) { addChips = highPips * (15 + lvBonus * 5); addMult = highPips; }
+        if (highPips) { addChips = highPips * (asc ? 25 : 15); addMult = highPips; }
         break;
       case 11:
-        addMult = Math.min(10 + lvBonus * 4, Math.floor((owner.coins || 0) / 10) * 2);
+        addMult = Math.min(asc ? 14 : 10, Math.floor((owner.coins || 0) / 10) * 2);
         break;
       case 12:
-        if (r.pName === '两对' || rawPName === '两对') addMult = nextShuangxiu + lvBonus;
+        if (r.pName === '两对' || rawPName === '两对') addMult = nextShuangxiu + (asc ? 4 : 0);
         break;
       case 13:
-        if (allOdd || allEven) { addChips = 40 + lvBonus * 15; addMult = 6 + lvBonus * 2; }
+        if (allOdd || allEven) { addChips = asc ? 70 : 50; addMult = asc ? 11 : 8; }
         break;
       case 14:
-        if (['属性三带二', '四同属性', '五同属性'].includes(r.eName)) xMult = +(1.5 + lvBonus * 0.25).toFixed(2);
+        if (['属性三带二', '四同属性', '五同属性'].includes(r.eName)) xMult = asc ? 1.7 : 1.5;
         break;
       case 15:
-        if (r.pName === '三带二') xMult = +(1.5 + lvBonus * 0.2).toFixed(2);
-        else if (['四同点', '五同点'].includes(r.pName)) xMult = +(2 + lvBonus * 0.3).toFixed(2);
+        if (r.pName === '三带二') xMult = asc ? 1.7 : 1.5;
+        else if (['四同点', '五同点'].includes(r.pName)) xMult = asc ? 2.3 : 2;
+        break;
+      case 16:
+        if (asc && rawPName === '两对') xMult = 1.25;
+        break;
+      case 17:
+        if (r.eName === '五同属性') xMult = asc ? 1.8 : 1.5;
         break;
       case 19:
-        // 孤注一掷：1/3 概率（受气运加成）独立 ×3
+        // 孤注一掷：1/3 概率（受气运加成）独立 ×3（伪神红 ×3.6）
         if (!opts?.previewOnly) {
           const ev = rollChance(1, 3, 'luck', { luckBonus: luckVal, rng });
           if (ev.hit) {
-            xMult = 3 + lvBonus * 0.5;
+            xMult = asc ? 3.6 : 3;
             label = `机缘命中(${ev.label}) ×${fmtMult(xMult)}`;
           }
+        }
+        break;
+      case 20:
+        if (owner.hpHalf >= owner.maxHpHalf) {
+          addChips = asc ? 35 : 25;
+          addMult = asc ? 3 : 2;
         }
         break;
     }
@@ -999,6 +1107,47 @@ export function charmChoices(owned: number[], count = 3, rng: () => number = Mat
     picked.push(card.id);
   }
   return picked;
+}
+
+/**
+ * 黑市双轨符箓货架生成：
+ * - 允许已持有且未升品的符箓自然随机重逢（不额外加权）；已升过品（伪紫/伪金/伪神红）的符箓不再刷出
+ * - 每格抽定基础符箓后，无论是否持有，按品阶做一次极低概率的「伪升阶成品」判定（凡 8% / 紫 5% / 金 3%），售价 ×1.5
+ */
+export function shopCharmOffers(
+  owner: RunState,
+  count: number,
+  enableStickers: boolean,
+  excludeIds: number[] = [],
+  rng: () => number = Math.random,
+): ShopCharmOffer[] {
+  const left = CHARMS.filter(
+    (c) =>
+      (ENABLE_BOSS_AFFIXES || c.id !== 20) &&
+      !excludeIds.includes(c.id) &&
+      !(owner.charms.includes(c.id) && isCharmAscended(owner, c.id)),
+  );
+  const out: ShopCharmOffer[] = [];
+  while (out.length < count && left.length) {
+    const tiers = ([0, 1, 2] as const).filter((k) => left.some((c) => c.tier === k));
+    const w = [55, 35, 10];
+    let x = rng() * tiers.reduce<number>((sum, k) => sum + w[k], 0);
+    const tier = tiers.find((k) => (x -= w[k]) < 0) ?? tiers[0];
+    const pool = shuffle(left.filter((c) => c.tier === tier), rng);
+    const card = pool[0];
+    left.splice(left.indexOf(card), 1);
+
+    const ascended = rng() < PSEUDO_DIRECT_CHANCE[card.tier];
+    const isDuplicateOwned = owner.charms.includes(card.id);
+    let sticker: 'eternal' | 'fleeting' | undefined;
+    let price = ascended ? pseudoPrice(card.cost) : card.cost;
+    if (enableStickers && !ascended && !isDuplicateOwned && rng() < 0.25) {
+      sticker = rng() < 0.5 ? 'eternal' : 'fleeting';
+      price = Math.max(10, price - 4);
+    }
+    out.push({ id: card.id, sold: false, ascended: ascended || undefined, sticker, price });
+  }
+  return out;
 }
 
 export function curioChoices(
