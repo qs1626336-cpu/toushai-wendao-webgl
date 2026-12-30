@@ -14,6 +14,27 @@ async function boot(): Promise<void> {
   const progEl = document.getElementById('bootProgress');
   if (!container) return;
 
+  const qaMode = new URLSearchParams(window.location.search).get('qa');
+  const isTitleEntry = !qaMode || qaMode === 'title' || qaMode === 'title_menu' || qaMode === 'title_ach';
+
+  // 0ms 最高优先级预热 1.22MB faststart 动态封面视频，与 WebGL 初始化及封面贴图并行流式下载，确保揭幕第一眼即在播放
+  let preloadedCoverVideo: HTMLVideoElement | null = null;
+  if (isTitleEntry && typeof document !== 'undefined') {
+    const v = document.createElement('video');
+    v.src = './assets/title/cover.mp4';
+    v.muted = true;
+    v.defaultMuted = true;
+    v.loop = false;
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', '');
+    v.preload = 'auto';
+    v.crossOrigin = 'anonymous';
+    v.load();
+    void v.play().catch(() => {});
+    preloadedCoverVideo = v;
+  }
+
   const app = new Application();
   await app.init({
     resizeTo: container,
@@ -29,7 +50,7 @@ async function boot(): Promise<void> {
   const engine = new GameEngine();
   soundEngine.setFlags(engine.profile.settings.musicOn, engine.profile.settings.soundOn);
 
-  // 第一阶段极速首屏：仅拉取 9 张封面 WebP（~540 KB），让玩家秒进动态封面
+  // 第一阶段极速首屏：仅拉取 5 张轻量封面 WebP（~250 KB），与 1.22MB 流式封面视频并行就绪
   const titleTex = await loadTitleTextures((pct) => {
     if (progEl) progEl.textContent = `正在开启山门（${pct}%）`;
   });
@@ -86,6 +107,8 @@ async function boot(): Promise<void> {
     onMenuRevealed: () => {
       ensureCoreReady().catch(() => {});
     },
+    preloadedVideo: preloadedCoverVideo,
+    autoLoadVideo: isTitleEntry,
   });
 
   stageRoot.addChild(titleScene, transitionVeil);
@@ -303,13 +326,17 @@ async function boot(): Promise<void> {
     }
   };
 
-  const qaMode = new URLSearchParams(window.location.search).get('qa');
-  if (!qaMode || qaMode === 'title' || qaMode === 'title_menu' || qaMode === 'title_ach') {
+  if (isTitleEntry) {
     if (qaMode === 'title_menu') titleScene.revealMenuInstant();
     if (qaMode === 'title_ach') titleScene.openModal('achievements');
+    // 方案 1：最多等待 1.5s 让 1.22MB faststart 封面动画真正动起来再拉开山门帷幕，95%+ 玩家第一眼即见完整活封面！
+    if (progEl) progEl.textContent = '山门初开，灵气汇聚中…';
+    await titleScene.waitForCoverMotion(1500);
     dismissBoot();
-    // 封面海报秒显后立即抢先（早于视频 450ms）静默预载仅 ~1.5MB 核心素材，点击「开启问道」0ms 秒进大厅！
-    ensureCoreReady().catch(() => {});
+    // 动态封面已起播后延迟 220ms 静默在后台拉取 ~1.5MB 核心素材：既不与首帧视频抢带宽，点击「开启问道」仍秒进大厅
+    window.setTimeout(() => {
+      ensureCoreReady().catch(() => {});
+    }, 220);
   } else if (qaMode === 'title_guide') {
     titleScene.setVideoActive(false);
     await ensureCoreReady();

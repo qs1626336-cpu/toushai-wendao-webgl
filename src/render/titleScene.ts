@@ -51,6 +51,8 @@ export class TitleScene extends Container {
   private crossfadeT = 0;
   private initialFade = 0;
   private videoActive = true;
+  private motionWaiters: Array<(playing: boolean) => void> = [];
+  private autoplayBlocked = false;
 
   private crtGlitchBar: Graphics | null = null;
   private glitchCooldown = 3.6;
@@ -81,7 +83,13 @@ export class TitleScene extends Container {
   constructor(
     engine: GameEngine,
     titleTex: TitleTextures,
-    callbacks: { onEnterHall: () => void; onOpenTutorial: () => void; onMenuRevealed?: () => void },
+    callbacks: {
+      onEnterHall: () => void;
+      onOpenTutorial: () => void;
+      onMenuRevealed?: () => void;
+      preloadedVideo?: HTMLVideoElement | null;
+      autoLoadVideo?: boolean;
+    },
   ) {
     super();
     this.engine = engine;
@@ -117,8 +125,12 @@ export class TitleScene extends Container {
     posterSp.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 4);
     this.bgLayer.addChild(posterSp);
 
-    // 2. 延迟启动封面动态视频（确保高清封面海报先秒显且让 ~1.5MB 核心游戏素材抢先全速下载，彻底根治弱网抢带宽与黑屏！）
-    this.scheduleCoverVideo();
+    // 2. 0ms 最高优先级立即接管流式封面视频（1.22 MB faststart，首帧秒播；仅在非封面 QA 模式下跳过）
+    if (callbacks.autoLoadVideo !== false) {
+      this.initCoverVideo(callbacks.preloadedVideo ?? null);
+    } else {
+      this.videoActive = false;
+    }
 
     // 2b. 极淡复古像素显像管扫描线 + 偶发微弱故障扫带（克制不破坏中式修仙意境）
     this.initSubtleCrtOverlay();
@@ -262,17 +274,19 @@ export class TitleScene extends Container {
     this.crtOverlay.addChild(glitch);
   }
 
-  private createVideoSlot(idx: 0 | 1, autoStart: boolean): CoverVideoSlot {
-    const video = document.createElement('video');
-    video.src = './assets/title/cover.mp4';
-    video.muted = true;
-    video.defaultMuted = true;
-    video.loop = false;
-    video.playsInline = true;
-    video.setAttribute('playsinline', '');
-    video.setAttribute('webkit-playsinline', '');
-    video.preload = 'auto';
-    video.crossOrigin = 'anonymous';
+  private createVideoSlot(idx: 0 | 1, autoStart: boolean, preloaded?: HTMLVideoElement | null): CoverVideoSlot {
+    const video = preloaded ?? document.createElement('video');
+    if (!preloaded) {
+      video.src = './assets/title/cover.mp4';
+      video.muted = true;
+      video.defaultMuted = true;
+      video.loop = false;
+      video.playsInline = true;
+      video.setAttribute('playsinline', '');
+      video.setAttribute('webkit-playsinline', '');
+      video.preload = 'auto';
+      video.crossOrigin = 'anonymous';
+    }
 
     const slot: CoverVideoSlot = {
       el: video,
@@ -290,8 +304,31 @@ export class TitleScene extends Container {
       slot.sprite.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 4);
     };
 
+    const checkLiveMotion = () => {
+      if (idx !== 0 || !slot.ready || !slot.sprite) return;
+      if (!video.paused && video.readyState >= 2 && video.currentTime > 0.01) {
+        this.notifyMotionWaiters(true);
+      }
+    };
+
+    const tryPlay = () => {
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err: unknown) => {
+          const name = (err as { name?: string } | null)?.name;
+          if (idx === 0 && name === 'NotAllowedError') {
+            this.autoplayBlocked = true;
+            this.notifyMotionWaiters(false);
+          }
+        });
+      }
+    };
+
     const markReady = () => {
-      if (slot.ready) return;
+      if (slot.ready) {
+        checkLiveMotion();
+        return;
+      }
       if (video.readyState < 2 || !video.videoWidth) return;
       slot.ready = true;
 
@@ -307,7 +344,7 @@ export class TitleScene extends Container {
       const tex = new Texture({ source });
       const sp = new Sprite(tex);
       sp.anchor.set(0.5);
-      sp.alpha = 0;
+      sp.alpha = idx === 0 && this.initialFade >= 1 ? 1 : 0;
       sp.visible = idx === 0;
       slot.source = source;
       slot.tex = tex;
@@ -320,8 +357,9 @@ export class TitleScene extends Container {
         video.pause();
         video.currentTime = 0.35;
       } else if (this.videoActive) {
-        void video.play().catch(() => {});
-        // 主轨已成功解码流畅起播后，延迟 1.8s 再静默加载备用轨（此时命中浏览器缓存，零带宽竞争！）
+        tryPlay();
+        checkLiveMotion();
+        // 主轨已成功解码流畅起播后，延迟 1.8s 再静默加载备用轨（此时 1.22MB 已命中缓存，零带宽竞争！）
         if (!this.videoSlots[1]) {
           window.setTimeout(() => {
             if (!this.destroyed && this.videoActive && !this.videoSlots[1]) {
@@ -335,41 +373,91 @@ export class TitleScene extends Container {
     video.addEventListener('loadeddata', markReady);
     video.addEventListener('canplay', markReady);
     video.addEventListener('playing', markReady);
+    video.addEventListener('timeupdate', checkLiveMotion);
     video.addEventListener('resize', fitSprite);
-    video.load();
-    if (autoStart) {
-      void video.play().catch(() => {});
+
+    if (preloaded) {
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        markReady();
+      } else if (autoStart && video.paused) {
+        tryPlay();
+      }
+    } else {
+      video.load();
+      if (autoStart) {
+        tryPlay();
+      }
     }
     return slot;
   }
 
-  private videoInitTimer: number | null = null;
-
-  /** 延迟 450ms 再拉取 10MB 封面视频：先让高清海报秒出、核心贴图抢先全速下载；若已切离封面则绝不浪费带宽 */
-  private scheduleCoverVideo(): void {
-    if (typeof window === 'undefined') return;
-    this.videoInitTimer = window.setTimeout(() => {
-      this.videoInitTimer = null;
-      if (this.destroyed || !this.videoActive || !this.visible) return;
-      this.initCoverVideo();
-    }, 450);
+  private notifyMotionWaiters(playing: boolean): void {
+    if (this.motionWaiters.length === 0) return;
+    if (playing) {
+      this.initialFade = 1;
+      const s0 = this.videoSlots[0];
+      if (s0?.sprite) {
+        s0.sprite.visible = true;
+        s0.sprite.alpha = 1;
+      }
+      s0?.source?.update();
+    }
+    const list = this.motionWaiters.splice(0);
+    for (const fn of list) fn(playing);
   }
 
-  /** 单轨优先启动，彻底避免双 10MB 视频在弱网环境下并发抢占带宽与阻塞核心资源加载 */
-  private initCoverVideo(): void {
+  /**
+   * 方案 1 核心：等待流式封面视频真正起播（最多等 timeoutMs 毫秒，默认 1500ms）。
+   * - 正常网络下（1.22 MB faststart + 0ms 预热）通常 0~500ms 即返回 true，揭幕第一眼就是活生生的完整封面动画；
+   * - 极端弱网或手机浏览器禁止自动播放时，最多 1.5s 优雅超时返回 false，自动露出高清首帧图防黑屏，绝不卡死。
+   */
+  waitForCoverMotion(timeoutMs = 1500): Promise<boolean> {
+    const s0 = this.videoSlots[0];
+    if (s0?.ready && !s0.el.paused && s0.el.readyState >= 2 && s0.el.currentTime > 0.01) {
+      this.initialFade = 1;
+      if (s0.sprite) {
+        s0.sprite.visible = true;
+        s0.sprite.alpha = 1;
+      }
+      s0.source?.update();
+      return Promise.resolve(true);
+    }
+    if (this.autoplayBlocked || !this.videoActive || !s0) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        window.clearInterval(poll);
+        const idx = this.motionWaiters.indexOf(done);
+        if (idx >= 0) this.motionWaiters.splice(idx, 1);
+        resolve(ok);
+      };
+      this.motionWaiters.push(done);
+      const poll = window.setInterval(() => {
+        const cur = this.videoSlots[0];
+        if (cur?.ready && !cur.el.paused && cur.el.readyState >= 2 && cur.el.currentTime > 0.01) {
+          this.notifyMotionWaiters(true);
+        }
+      }, 45);
+      const timer = window.setTimeout(() => done(false), timeoutMs);
+    });
+  }
+
+  /** 0ms 单轨最高优先级启动（1.22 MB faststart），彻底避免双轨抢带宽与首帧停滞 */
+  private initCoverVideo(preloaded?: HTMLVideoElement | null): void {
     if (typeof document === 'undefined' || this.videoSlots[0]) return;
-    this.videoSlots[0] = this.createVideoSlot(0, true);
+    this.videoSlots[0] = this.createVideoSlot(0, true, preloaded);
   }
 
   /** 控制视频启停：离开封面进入仙府/战斗时自动暂停以节省 GPU/电量 */
   setVideoActive(active: boolean): void {
     this.videoActive = active;
-    if (!active && this.videoInitTimer !== null) {
-      window.clearTimeout(this.videoInitTimer);
-      this.videoInitTimer = null;
-    }
-    if (active && !this.videoSlots[0] && this.videoInitTimer === null) {
-      this.scheduleCoverVideo();
+    if (active && !this.videoSlots[0]) {
+      this.initCoverVideo();
     }
     const cur = this.videoSlots[this.activeSlot];
     const alt = this.videoSlots[1 - this.activeSlot];
@@ -842,10 +930,7 @@ export class TitleScene extends Container {
   }
 
   override destroy(options?: DestroyOptions): void {
-    if (this.videoInitTimer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(this.videoInitTimer);
-      this.videoInitTimer = null;
-    }
+    this.notifyMotionWaiters(false);
     if (this.keyListenerBound && typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.keyListenerBound);
       this.keyListenerBound = null;
