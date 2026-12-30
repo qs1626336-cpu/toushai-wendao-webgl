@@ -977,10 +977,45 @@ export class RealmHeroHDRenderer {
 
   // ===================== 2. 无缝零黑条高清拆区骨骼角色 =====================
 
+  /** 绘制视频剥离的纯发光 Additive 叠加层（筑基青风旋涡 / 化神背后千辐金轮万丈光），天生零黑边、零污染人物 */
+  private drawAdditiveFxSheet(
+    fx: { img: HTMLImageElement; meta: { cols: number; frames: number; frameW: number; frameH: number; fps: number } } | undefined,
+    frameFloat: number,
+    cx: number,
+    cy: number,
+    drawW: number,
+    drawH: number,
+    alpha: number,
+  ): void {
+    if (!fx?.img?.naturalWidth || alpha <= 0.01) return;
+    const { img, meta } = fx;
+    const idx = ((floor(frameFloat) % meta.frames) + meta.frames) % meta.frames;
+    const col = idx % meta.cols;
+    const row = floor(idx / meta.cols);
+    const g = this.ctx;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = clamp01(alpha);
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(
+      img,
+      col * meta.frameW,
+      row * meta.frameH,
+      meta.frameW,
+      meta.frameH,
+      cx - drawW * 0.5,
+      cy - drawH * 0.5,
+      drawW,
+      drawH,
+    );
+    g.restore();
+  }
+
   private drawArticulatedHero(rt: number, p: HDRenderParams, hx: number, hy: number): void {
     const realms = this.textures.rawImages.xuanfuRealms;
     const casting = p.slash > 0.05 || p.forceCastPose;
-    const castAmt = p.forceCastPose ? 0.72 + sin(p.t * 3.0) * 0.22 : p.slash;
+    const castAmt = p.forceCastPose ? 0.85 : p.slash;
     const img = casting ? realms.cast[rt] : realms.idle[rt];
     if (!img?.naturalWidth) return;
 
@@ -990,13 +1025,14 @@ export class RealmHeroHDRenderer {
     const drawY = hy;
 
     const windBoost = 1 + castAmt * 1.15 + (rt - 1) * 0.25;
-    const breathLift = sin(t * 2.9) * 2.8 - castAmt * 4.0 + p.hurt * 3.0;
-    const upperSway = sin(t * 2.2) * 1.1;
+    // 严格锁定人物净高：breathLift 仅做极其轻微的 2px 自然呼吸，绝不改变人物整体尺度
+    const breathLift = sin(t * 2.9) * 2.2 - castAmt * 1.8 + p.hurt * 2.6;
+    const upperSway = sin(t * 2.2) * 1.0;
     const swayScreen = upperSway * HERO_SCALE;
     const liftScreen = breathLift * HERO_SCALE;
 
-    // 2a. 身后层流动长飘带与境界法相（与上身呼吸严格同频对齐！）
-    this.drawHeroBackFX(rt, t, drawX, drawY, casting, castAmt, swayScreen, liftScreen);
+    // 2a. 身后层流动长飘带与境界法相（化神背后叠加 12fps 视频纯金轮万丈光芒，零黑洞零挡脸！）
+    this.drawHeroBackFX(rt, t, drawX, drawY, casting, castAmt, swayScreen, liftScreen, p.u, p.actionDuration ?? 1.65);
 
     // 对比旧版 tao.png 虚影
     if (p.showOldGhost) {
@@ -1065,8 +1101,11 @@ export class RealmHeroHDRenderer {
     castAmt: number,
     swayScreen: number,
     liftScreen: number,
+    actionU = -1,
+    actionDur = 1.65,
   ): void {
     const g = this.ctx;
+    const realms = this.textures.rawImages.xuanfuRealms;
     g.save();
     g.fillStyle = 'rgba(4, 10, 22, 0.56)';
     g.beginPath();
@@ -1076,6 +1115,8 @@ export class RealmHeroHDRenderer {
 
     if (rt === 1) {
       this.glow(hx, hy - 96, casting ? 92 : 68, '#6ef0ff', casting ? 0.34 : 0.18 + sin(t * 2.8) * 0.05);
+      // 筑基背后层：叠加 16fps 纯青色御风旋涡（Additive 透明发光，零黑边）
+      this.drawAdditiveFxSheet(realms.fxWind, t * (casting ? 22 : 16), hx + 4, hy - 82, 228, 242, casting ? 0.85 : 0.65);
       for (let k = 0; k < 2; k++) {
         const pts: Array<[number, number]> = [];
         for (let i = 0; i <= 18; i++) {
@@ -1111,8 +1152,20 @@ export class RealmHeroHDRenderer {
         g.fillStyle = i % 2 ? '#fffad4' : '#ffcf54';
         g.fillRect(hx + cos(a) * (108 + castAmt * 18) - 2, hy + 3 + sin(a) * 19 - 2, 4, 4);
       }
-      // 精准对齐实测化神背环中心 (-12, -165) 并与上身呼吸同频起伏
-      this.drawDharmaWheel(hx - 12 + swayScreen, hy - 165 + liftScreen, 44 + castAmt * 9, t * 0.85, 0.58 + pulse * 0.18 + castAmt * 0.22);
+      // 精准对齐实测化神背环中心 (-12, -165)：叠加视频剥离的 12fps 千辐金轮万丈光芒（仅在背后层发光，零挡脸零黑洞！）
+      const wheelFxFrame = casting && actionU >= 0
+        ? clamp01(actionU / max(0.4, actionDur * 0.75)) * 23
+        : t * (casting ? 14 : 7);
+      this.drawAdditiveFxSheet(
+        realms.fxWheelBurst,
+        wheelFxFrame,
+        hx - 12 + swayScreen,
+        hy - 160 + liftScreen,
+        casting ? 215 : 185,
+        casting ? 215 : 185,
+        casting ? 0.92 : 0.42 + pulse * 0.14,
+      );
+      this.drawDharmaWheel(hx - 12 + swayScreen, hy - 165 + liftScreen, 44 + castAmt * 9, t * 0.85, 0.52 + pulse * 0.16 + castAmt * 0.22);
       for (let k = 0; k < 3; k++) {
         const pts: Array<[number, number]> = [];
         for (let i = 0; i <= 22; i++) {

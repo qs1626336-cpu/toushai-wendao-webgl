@@ -1733,7 +1733,15 @@ export class PixelArenaEngine {
     const u = this.action ? (effectiveNow - this.action.start) / 1000 : -1;
     const span = (start: number, d: number) => clamp01((u - start) / d);
     const pulse = (a: number, b: number) => sin(PI * span(a, b));
-    const slash = pulse(0.13, 0.48);
+    const pfxMaxDur = this.action ? pfxActionDuration(this.action.tier) : 1.25;
+    // 精准对帧施法曲线：0~65ms 凌厉瞬间抬手剑指（赶在技能飞出前），全程保持剑指御法，78%~94% 从容收招！
+    const slash = this.action && !this.action.counter && u >= 0 && u <= pfxMaxDur
+      ? (u < 0.065
+          ? u / 0.065
+          : u < pfxMaxDur * 0.78
+            ? 1
+            : clamp01((pfxMaxDur * 0.94 - u) / (pfxMaxDur * 0.16)))
+      : 0;
     const hit = pulse(0.46, 0.32);
     const counter = this.action?.counter ? pulse(0.82, 0.48) : 0;
     const pain = this.action?.counter ? pulse(1.08, 0.30) : 0;
@@ -1793,7 +1801,6 @@ export class PixelArenaEngine {
       }
     }
 
-    const pfxMaxDur = this.action ? pfxActionDuration(this.action.tier) : 1.25;
     const pfxUltActive =
       this.characterId === 'xuanfu' &&
       this.usePixelFxUlts &&
@@ -1809,7 +1816,7 @@ export class PixelArenaEngine {
     this.g.restore();
     this.texture.source.update();
 
-    // 5. 筑基 / 元婴 / 化神原生 1338×374 高清透明叠加层（零马赛克、真拆区飘带骨骼）
+    // 5. 玄符道四阶（炼气/筑基/元婴/化神）原生 1338×374 高清透明叠加层（逐帧手绘动态待机与施法）
     if (hdActive) {
       this.hdRenderer.render({
         realmTier: this.realmTier,
@@ -1823,7 +1830,8 @@ export class PixelArenaEngine {
         shakeX500: shakeX,
         shakeY500: shakeY,
         tier: this.action?.tier || 0,
-        actionActive: Boolean(this.action),
+        actionActive: Boolean(this.action && !this.action.counter),
+        actionDuration: pfxMaxDur,
         still: this.still,
         effectiveNow,
         forceCastPose: this.forceCastPose,

@@ -22,6 +22,21 @@ export interface TitleTextures {
   btnAch: Texture;
 }
 
+export interface HeroFxSheetMeta {
+  file: string;
+  cols: number;
+  rows: number;
+  frames: number;
+  frameW: number;
+  frameH: number;
+  fps: number;
+}
+
+export interface HeroFxSpriteSheet {
+  img: HTMLImageElement;
+  meta: HeroFxSheetMeta;
+}
+
 export interface GameTextures {
   tao: Texture;
   demon: Texture;
@@ -56,10 +71,13 @@ export interface GameTextures {
   rawImages: {
     tao: HTMLImageElement;
     taoCast: HTMLImageElement;
-    /** 四阶玄符道实绘透明底精灵（炼气/筑基/元婴/化神）与独立悬浮金丹/仙山/敕令道具 */
+    /** 四阶玄符道实绘透明底精灵（炼气/筑基/元婴/化神）、独立悬浮金丹/仙山/敕令与纯视频光效 Additive 叠加层 */
     xuanfuRealms: {
       idle: HTMLImageElement[];
       cast: HTMLImageElement[];
+      /** 筑基纯青风旋涡 & 化神背后千辐金轮万丈光芒（仅剥离纯发光像素，Additive 叠加零黑边） */
+      fxWind?: HeroFxSpriteSheet;
+      fxWheelBurst?: HeroFxSpriteSheet;
       orb: HTMLImageElement;
       island: HTMLImageElement;
       edict: HTMLImageElement;
@@ -151,7 +169,7 @@ export async function loadCoreTextures(
 
   let loaded = 0;
   const bakeSteps = 5;
-  const total = manifest.length + 22 + 9 + diceKeys.length + 6 + bakeSteps;
+  const total = manifest.length + 22 + 12 + diceKeys.length + 6 + bakeSteps;
   const bump = () => {
     loaded++;
     onProgress?.(Math.min(100, Math.round((loaded / total) * 100)));
@@ -180,7 +198,7 @@ export async function loadCoreTextures(
     ...Array.from({ length: 6 }, (_, i) => loadHtmlImage(`./assets/light/${i + 1}.png`).then((img) => { bump(); return img; })),
   ]);
 
-  // 炼气期沿用原版 tao.png / tao_cast.png 动态骨骼；筑基/元婴/化神加载 480×360 高清实绘透明底精灵与敕令神符
+  // 玄符道四阶超清真透明底原画（0.0px 精确对齐）+ 视频纯发光叠加层（青风旋涡 / 化神金轮万丈光）
   const heroRealmsPromise = Promise.all([
     ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_idle.png`).then((img) => { bump(); return img; })),
     ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_cast.png`).then((img) => { bump(); return img; })),
@@ -189,7 +207,26 @@ export async function loadCoreTextures(
     loadHtmlImage('./assets/hero/edict_talisman.png').then((img) => { bump(); return img; }),
   ]);
 
-  const [, rawAll, heroRealms] = await Promise.all([pixiPromise, rawPromise, heroRealmsPromise]);
+  const heroFxPromise = (async (): Promise<{ fxWind?: HeroFxSpriteSheet; fxWheelBurst?: HeroFxSpriteSheet }> => {
+    try {
+      const res = await fetch('./assets/hero/xuanfu_fx.json');
+      const data = (await res.json()) as { wind?: HeroFxSheetMeta; wheelBurst?: HeroFxSheetMeta };
+      bump();
+      const [windImg, wheelImg] = await Promise.all([
+        data.wind ? loadHtmlImage(`./assets/hero/${data.wind.file}`).then((img) => { bump(); return img; }) : Promise.resolve(undefined),
+        data.wheelBurst ? loadHtmlImage(`./assets/hero/${data.wheelBurst.file}`).then((img) => { bump(); return img; }) : Promise.resolve(undefined),
+      ]);
+      return {
+        fxWind: data.wind && windImg ? { img: windImg, meta: data.wind } : undefined,
+        fxWheelBurst: data.wheelBurst && wheelImg ? { img: wheelImg, meta: data.wheelBurst } : undefined,
+      };
+    } catch {
+      for (let i = 0; i < 3; i++) bump();
+      return {};
+    }
+  })();
+
+  const [, rawAll, heroRealms, heroFx] = await Promise.all([pixiPromise, rawPromise, heroRealmsPromise, heroFxPromise]);
 
   const dice: Record<string, Texture> = {};
   const rawDice: Record<string, HTMLImageElement> = {};
@@ -266,6 +303,8 @@ export async function loadCoreTextures(
       xuanfuRealms: {
         idle: [rawAll[0], heroRealms[0], heroRealms[1], heroRealms[2]],
         cast: [rawAll[1], heroRealms[3], heroRealms[4], heroRealms[5]],
+        fxWind: heroFx.fxWind,
+        fxWheelBurst: heroFx.fxWheelBurst,
         orb: heroRealms[6],
         island: heroRealms[7],
         edict: heroRealms[8],
