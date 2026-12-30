@@ -1,6 +1,6 @@
 import { Application, Container, Graphics } from 'pixi.js';
 import { GameEngine } from './core/engine';
-import { type GameTextures, loadCoreTextures, loadHallTextures, loadTitleTextures } from './render/assets';
+import { type GameTextures, loadCoreTextures, loadHallTextures, loadTitleTextures, warmHallPreviews } from './render/assets';
 import { STAGE_H, STAGE_W, computeStageViewport } from './render/layout';
 import { TitleScene } from './render/titleScene';
 import { HallScene } from './render/hallScene';
@@ -213,13 +213,14 @@ async function boot(): Promise<void> {
 
   function ensureCoreReady(): Promise<GameTextures> {
     return corePromise ??= ensureHallReady().then(async () => {
+      const assets = await hallAssets!;
+      warmHallPreviews(assets);
       const textures = await loadCoreTextures(titleTex, pct => {
         coreLoadPct = pct;
         if (waitingForCore) titleScene.setLoadingHint('灵力凝聚中（' + pct + '%）');
         if (startingRun && progEl) progEl.textContent = '准备试炼（' + pct + '%）';
       });
       // 将完整四境界素材补入大厅持有的同一对象。
-      const assets = await hallAssets!;
       Object.assign(assets.rawImages, textures.rawImages);
       titleScene.setCoreTextures(textures);
       return textures;

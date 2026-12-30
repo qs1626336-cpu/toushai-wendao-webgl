@@ -3,20 +3,24 @@
   const video = document.getElementById('cover');
   if (!video || !video.dataset.url) return;
   const url = video.dataset.url;
-  const codec = 'video/mp4; codecs="avc1.64001f"';
-  const play = () => {
+  const startedAt = performance.now();
+  // 在首帧可解码和可以连续播放之间留出余量，慢网时多攒一些分片。
+  const begin = () => {
+    delete video.dataset.buffering;
     if (!video.dataset.inactive) video.play().catch(() => {});
   };
+  const codec = 'video/mp4; codecs="avc1.64001f"';
   const nativeLoop = () => {
     video.src = url;
     video.loop = true;
-    play();
+    begin();
   };
   if (!window.MediaSource?.isTypeSupported(codec) || !window.ReadableStream) {
     nativeLoop();
     return;
   }
 
+  video.dataset.buffering = '1';
   const media = new MediaSource();
   const objectUrl = URL.createObjectURL(media);
   const controller = new AbortController();
@@ -32,6 +36,11 @@
   function pump() {
     if (!buffer || buffer.updating || controller.signal.aborted) return;
     try {
+      if (video.dataset.buffering && buffer.buffered.length) {
+        const buffered = buffer.buffered.end(0);
+        const target = performance.now() - startedAt > 600 ? 1.5 : 0.74;
+        if (buffered >= target || loop) begin();
+      }
       if (queued.length) {
         buffer.appendBuffer(queued.shift());
       } else if (loop && buffer.buffered.length) {
@@ -52,7 +61,7 @@
       buffer.mode = 'sequence';
       buffer.addEventListener('updateend', pump, options);
       buffer.addEventListener('error', fallback, options);
-      const response = await fetch(url, options);
+      const response = await fetch(url, { ...options, priority: 'high' });
       if (!response.ok || !response.body) throw new Error('No stream');
       const reader = response.body.getReader();
       const chunks = [];
@@ -68,5 +77,4 @@
     } catch { fallback(); }
   }, { once: true, ...options });
   video.src = objectUrl;
-  play();
 })();

@@ -38,10 +38,6 @@ export class TitleScene extends Container {
   private videoSprite: Sprite | null = null;
   private videoActive = true;
 
-  private crtGlitchBar: Graphics | null = null;
-  private glitchCooldown = 3.6;
-  private glitchActive = 0;
-
   private logoSheenSp: Sprite | null = null;
   private logoCenterX = 464 + 706 * 0.5;
   private logoCenterY = 117 + 355 * 0.5;
@@ -106,7 +102,7 @@ export class TitleScene extends Container {
     const pSc = Math.max(STAGE_W / Math.max(1, titleTex.poster.width), STAGE_H / Math.max(1, titleTex.poster.height));
     posterSp.width = titleTex.poster.width * pSc;
     posterSp.height = titleTex.poster.height * pSc;
-    posterSp.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 4);
+    posterSp.position.set(STAGE_W * 0.5, STAGE_H * 0.5);
     this.bgLayer.addChild(posterSp);
 
     // 2. 沿用首屏视频，跳过非封面 QA 模式
@@ -116,7 +112,7 @@ export class TitleScene extends Container {
       this.videoActive = false;
     }
 
-    // 2b. 极淡复古像素显像管扫描线 + 偶发微弱故障扫带（克制不破坏中式修仙意境）
+    // 2b. 极淡复古像素显像管扫描线（克制不破坏中式修仙意境）
     this.initSubtleCrtOverlay();
 
     // 3. 黑色半透明遮罩层（点击引导后缓慢浮现，初始 alpha = 0）
@@ -251,11 +247,6 @@ export class TitleScene extends Container {
     this.crtOverlay.addChild(lineSp);
     scanTex.destroy(true);
 
-    // 偶发极淡电视信号微颤横带（每 3~5 秒闪过 0.12s，柔和低透明度不抢戏）
-    const glitch = new Graphics();
-    glitch.visible = false;
-    this.crtGlitchBar = glitch;
-    this.crtOverlay.addChild(glitch);
   }
 
   // 接缝已在素材内按帧合成。沿用 HTML 首屏的解码器，不再双轨争用带宽或在播放中 seek。
@@ -264,7 +255,7 @@ export class TitleScene extends Container {
     video.muted = true;
     video.playsInline = true;
     video.loop = true;
-    if (!preloaded) video.src = './assets/title/cover.mp4?v=184';
+    if (!preloaded) video.src = './assets/title/cover.mp4?v=185';
     const show = () => {
       if (this.destroyed || this.videoSprite || !video.videoWidth || video.readyState < 2) return;
       const source = new VideoSource({
@@ -276,13 +267,13 @@ export class TitleScene extends Container {
       const scale = Math.max(STAGE_W / video.videoWidth, STAGE_H / video.videoHeight);
       sp.width = video.videoWidth * scale;
       sp.height = video.videoHeight * scale;
-      sp.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 4);
+      sp.position.set(STAGE_W * 0.5, STAGE_H * 0.5);
       this.bgLayer.addChild(sp);
     };
     video.addEventListener('loadeddata', show, { once: true });
     video.addEventListener('playing', show, { once: true });
     show();
-    if (this.videoActive && video.paused) void video.play().catch(() => {});
+    if (this.videoActive && !video.dataset.buffering && video.paused) void video.play().catch(() => {});
   }
 
   setVideoActive(active: boolean): void {
@@ -292,7 +283,7 @@ export class TitleScene extends Container {
     if (active) delete this.video.dataset.inactive;
     else this.video.dataset.inactive = "1";
     if (!active) this.video.pause();
-    else if (this.video.paused) void this.video.play().catch(() => {});
+    else if (this.video.paused && !this.video.dataset.buffering) void this.video.play().catch(() => {});
   }
 
   /** 点击引导后：先缓慢拉起黑色半透明遮罩，再依次浮现主标题与三枚按钮 */
@@ -612,30 +603,6 @@ export class TitleScene extends Container {
   update(dtSec: number): void {
     const dt = Math.min(0.05, dtSec);
     this.elapsed += dt;
-
-    // 1b. 极淡复古电视微弱扫带（绝不抖动视频本体坐标，消除任何误以为卡顿的视觉跳动）
-    if (this.crtGlitchBar) {
-      if (this.glitchActive > 0) {
-        this.glitchActive -= dt;
-        const g = this.crtGlitchBar;
-        g.clear();
-        if (this.glitchActive > 0) {
-          g.visible = true;
-          const bandY = ((this.elapsed * 320) % (STAGE_H - 80)) + 40;
-          const bandH = 6 + Math.round(Math.abs(Math.sin(this.elapsed * 36)) * 8);
-          g.rect(0, bandY, STAGE_W, bandH).fill({ color: 0xb0d8ff, alpha: 0.055 });
-          g.rect(0, bandY + bandH + 2, STAGE_W, 2).fill({ color: 0xd08aff, alpha: 0.07 });
-        } else {
-          g.visible = false;
-        }
-      } else {
-        this.glitchCooldown -= dt;
-        if (this.glitchCooldown <= 0) {
-          this.glitchActive = 0.14;
-          this.glitchCooldown = 3.8 + (Math.sin(this.elapsed * 3.7) * 0.5 + 0.5) * 2.6;
-        }
-      }
-    }
 
     // 2. 初入封面引导点击柔和呼吸
     if (this.coverPhase === 'intro' && this.promptTextNode) {

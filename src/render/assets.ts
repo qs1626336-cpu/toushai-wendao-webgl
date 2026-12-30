@@ -115,12 +115,12 @@ function textureFromImg(img: HTMLImageElement, scaleMode: 'nearest' | 'linear'):
 }
 
 /**
- * 第一阶段极速首屏载入：仅拉取封面首帧海报 + Logo + 三枚按钮共 5 张极轻 WebP（合计 ~210 KB），毫秒级现身且 100% 杜绝黑屏
+ * 第一阶段极速首屏载入：首帧海报、标题与三个菜单按钮
  */
 export async function loadTitleTextures(onProgress?: (pct: number) => void): Promise<TitleTextures> {
   TextureSource.defaultOptions.scaleMode = 'nearest';
   const manifest: Array<[keyof TitleTextures, string]> = [
-    ['poster', './assets/title/cover_poster.webp?v=184'],
+    ['poster', './assets/title/cover_poster.webp?v=185'],
     ['logo', './assets/title/logo.webp'],
     ['btnStart', './assets/title/btn_start.webp'],
     ['btnGuide', './assets/title/btn_guide.webp'],
@@ -156,6 +156,12 @@ export async function loadHallTextures(): Promise<HeroTextures> {
     idle: [tao], cast: [], orb: new Image(), island: new Image(), edict: new Image(),
   };
   const rawImages = { tao, scenes, xuanfuRealms };
+  return { rawImages };
+}
+
+// 首次唤出菜单后再加载三个高阶预览，避免与封面视频、按钮和 WebGL 引擎抢带宽。
+export function warmHallPreviews({ rawImages }: HeroTextures): void {
+  const { scenes, xuanfuRealms } = rawImages;
   HALL_SCENES.slice(1).forEach((id, i) => {
     void Promise.all([loadHtmlImage('./assets/scenes/s' + id + '.webp'),
       loadHtmlImage('./assets/hero/xuanfu_' + (i + 1) + '_idle.png')])
@@ -164,7 +170,6 @@ export async function loadHallTextures(): Promise<HeroTextures> {
         xuanfuRealms.idle[i + 1] = hero;
       }).catch(() => { /* 完整资源加载时重试 */ });
   });
-  return { rawImages };
 }
 
 /**
