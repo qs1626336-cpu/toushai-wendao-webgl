@@ -4,7 +4,6 @@ import {
   Graphics,
   Sprite,
   Texture,
-  VideoSource,
 } from 'pixi.js';
 import type { GameEngine } from '../core/engine';
 import { ACHIEVEMENTS } from '../core/achievements';
@@ -35,8 +34,7 @@ export class TitleScene extends Container {
   private modalLayer = new Container();
 
   private video: HTMLVideoElement | null = null;
-  private videoSprite: Sprite | null = null;
-  private videoActive = true;
+  private readonly zoom = 1.035;
 
   private logoSheenSp: Sprite | null = null;
   private logoCenterX = 464 + 706 * 0.5;
@@ -68,7 +66,6 @@ export class TitleScene extends Container {
       onOpenTutorial: () => void;
       onMenuRevealed?: () => void;
       preloadedVideo?: HTMLVideoElement | null;
-      autoLoadVideo?: boolean;
     },
   ) {
     super();
@@ -105,12 +102,9 @@ export class TitleScene extends Container {
     posterSp.position.set(STAGE_W * 0.5, STAGE_H * 0.5);
     this.bgLayer.addChild(posterSp);
 
-    // 2. 沿用首屏视频，跳过非封面 QA 模式
-    if (callbacks.autoLoadVideo !== false) {
-      this.initCoverVideo(callbacks.preloadedVideo ?? null);
-    } else {
-      this.videoActive = false;
-    }
+    this.video = callbacks.preloadedVideo ?? null;
+    // 静态海报只在视频不可用时显示。
+    this.video?.addEventListener('coverfailed', () => { this.bgLayer.visible = true; });
 
     // 2b. 极淡复古像素显像管扫描线（克制不破坏中式修仙意境）
     this.initSubtleCrtOverlay();
@@ -219,16 +213,6 @@ export class TitleScene extends Container {
 
   private initSubtleCrtOverlay(): void {
     // 淡淡的复古像素 CRT 扫描线（3px 周期，极低透明度 0.08，强化像素统一感但不脏画面）
-    const scanCanvas = document.createElement('canvas');
-    scanCanvas.width = 4;
-    scanCanvas.height = 4;
-    const sctx = scanCanvas.getContext('2d')!;
-    sctx.fillStyle = 'rgba(0,0,0,0.22)';
-    sctx.fillRect(0, 0, 4, 1);
-    sctx.fillStyle = 'rgba(210,235,255,0.04)';
-    sctx.fillRect(0, 2, 4, 1);
-    const scanTex = Texture.from(scanCanvas);
-    scanTex.source.scaleMode = 'nearest';
     // 用平铺绘制到单张舞台尺寸离屏图，单次 draw call 零开销
     const fullCanvas = document.createElement('canvas');
     fullCanvas.width = 16;
@@ -245,45 +229,26 @@ export class TitleScene extends Container {
     lineSp.height = STAGE_H;
     lineSp.alpha = 0.65;
     this.crtOverlay.addChild(lineSp);
-    scanTex.destroy(true);
-
-  }
-
-  // 接缝已在素材内按帧合成。沿用 HTML 首屏的解码器，不再双轨争用带宽或在播放中 seek。
-  private initCoverVideo(preloaded?: HTMLVideoElement | null): void {
-    const video = this.video = preloaded ?? document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.loop = true;
-    if (!preloaded) video.src = './assets/title/cover.mp4?v=185';
-    const show = () => {
-      if (this.destroyed || this.videoSprite || !video.videoWidth || video.readyState < 2) return;
-      const source = new VideoSource({
-        resource: video, autoPlay: false, autoUpdate: true, loop: true,
-        muted: true, playsinline: true, scaleMode: 'linear',
-      });
-      const sp = this.videoSprite = new Sprite(new Texture({ source }));
-      sp.anchor.set(0.5);
-      const scale = Math.max(STAGE_W / video.videoWidth, STAGE_H / video.videoHeight);
-      sp.width = video.videoWidth * scale;
-      sp.height = video.videoHeight * scale;
-      sp.position.set(STAGE_W * 0.5, STAGE_H * 0.5);
-      this.bgLayer.addChild(sp);
-    };
-    video.addEventListener('loadeddata', show, { once: true });
-    video.addEventListener('playing', show, { once: true });
-    show();
-    if (this.videoActive && !video.dataset.buffering && video.paused) void video.play().catch(() => {});
   }
 
   setVideoActive(active: boolean): void {
-    this.videoActive = active;
-    if (active && !this.video) this.initCoverVideo();
-    if (!this.video) return;
-    if (active) delete this.video.dataset.inactive;
-    else this.video.dataset.inactive = "1";
-    if (!active) this.video.pause();
-    else if (this.video.paused && !this.video.dataset.buffering) void this.video.play().catch(() => {});
+    const video = this.video;
+    if (!video || video.hidden) return;
+    if (!active) {
+      delete video.dataset.active;
+      video.pause();
+      video.style.visibility = 'hidden';
+      return;
+    }
+    video.dataset.active = '1';
+    video.style.visibility = 'visible';
+    if (video.readyState >= 2) this.bgLayer.visible = false;
+    if (video.paused) void video.play().catch(() => { this.bgLayer.visible = true; });
+  }
+
+  private setZoom(scale: number): void {
+    this.bgLayer.scale.set(scale);
+    if (this.video) this.video.style.transform = 'scale(' + scale + ')';
   }
 
   /** 点击引导后：先缓慢拉起黑色半透明遮罩，再依次浮现主标题与三枚按钮 */
@@ -322,8 +287,7 @@ export class TitleScene extends Container {
     this.introHitZone.eventMode = 'none';
     this.promptWrap.visible = false;
     this.promptWrap.alpha = 0;
-    this.bgLayer.scale.set(1.14);
-    this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 14);
+    this.setZoom(this.zoom);
     this.darkVeil.visible = true;
     this.darkVeil.alpha = 1;
     this.logoWrap.visible = true;
@@ -499,7 +463,7 @@ export class TitleScene extends Container {
   }
 
   openModal(kind: null | 'tutorial' | 'achievements'): void {
-    if (kind && this.coverPhase !== 'menu') {
+    if (kind && this.coverPhase === 'intro') {
       this.revealMenuInstant();
     }
     this.activeModal = kind;
@@ -611,7 +575,7 @@ export class TitleScene extends Container {
 
     // 3. 点击后的二段式揭幕演出：微微放大背景让开中央人物构图 + 缓慢拉起黑色半透明遮罩 → 浮现标题与按钮
     if (this.coverPhase === 'revealing') {
-      this.revealT += dt * 4; // 保留关键帧比例，约 310ms 后按钮可用
+      this.revealT += dt;
       const t = this.revealT;
 
       // 引导文字淡出（0.00~0.28s）
@@ -620,23 +584,22 @@ export class TitleScene extends Container {
       this.promptWrap.y = promptQ * 10;
       if (promptQ >= 1) this.promptWrap.visible = false;
 
-      // 背景视频丝滑推进微放大（1.00 → 1.14，0.00~1.05s），将左侧道士与右侧宝塔自然向外推开，绝不挡人物！
-      const zoomQ = easeInOutQuad(clamp01(t / 1.05));
-      this.bgLayer.scale.set(1 + zoomQ * 0.14);
-      this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + zoomQ * 14);
+      // 镜头独立慢推 1.8 秒，按钮无需等待镜头结束。
+      const zoomQ = easeInOutQuad(clamp01(t / 1.8));
+      this.setZoom(1 + zoomQ * (this.zoom - 1));
 
       // 黑色半透明遮罩缓慢浮现（0.00~0.85s）
       const veilQ = clamp01(t / 0.85);
       this.darkVeil.alpha = easeInOutQuad(veilQ);
 
-      // 主标题缓缓浮现（0.52~1.20s）
-      const logoQ = clamp01((t - 0.52) / 0.68);
+      // 主标题缓缓浮现（0.18~0.86s）
+      const logoQ = clamp01((t - 0.18) / 0.68);
       const logoE = easeOutCubic(logoQ);
       this.logoWrap.alpha = logoE;
       this.logoWrap.y = (1 - logoE) * 22;
 
-      // 三枚按钮紧随其后浮现（0.88~1.44s）
-      const btnQ = clamp01((t - 0.88) / 0.56);
+      // 三枚按钮紧随其后浮现（0.40~0.96s）
+      const btnQ = clamp01((t - 0.40) / 0.56);
       const btnE = easeOutCubic(btnQ);
       this.buttonsWrap.alpha = btnE;
       this.buttonsWrap.y = (1 - btnE) * 18;
@@ -644,11 +607,10 @@ export class TitleScene extends Container {
         this.buttonsWrap.interactiveChildren = true;
       }
 
-      if (t >= 1.48) {
+      if (t >= 1.8) {
         this.coverPhase = 'menu';
         this.sheenBaseOffset = this.elapsed;
-        this.bgLayer.scale.set(1.14);
-        this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 14);
+        this.setZoom(this.zoom);
         this.darkVeil.alpha = 1;
         this.logoWrap.alpha = 1;
         this.logoWrap.y = 0;
@@ -682,7 +644,6 @@ export class TitleScene extends Container {
     this.video?.pause();
     this.video?.removeAttribute('src');
     this.video?.load();
-    this.videoSprite?.texture.destroy(true);
     this.video = null;
     super.destroy(options);
   }

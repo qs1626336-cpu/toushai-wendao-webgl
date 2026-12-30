@@ -57,12 +57,11 @@ export class HallScene extends Container {
   private activeSchool = hallHighlight(false);
   private activeTier = hallHighlight(true);
   private portrait: Sprite;
-  private waiting = makeText('正在载入境界…', 17, PALETTE.textMuted);
   private resist = DIFFICULTIES.map((d) => Math.round(realmResist('xuanfu', d.tier) * 100) + '%');
 
   constructor(
     private engine: GameEngine,
-    private textures: HeroTextures,
+    textures: HeroTextures,
     private actions: HallActions,
   ) {
     super();
@@ -78,9 +77,8 @@ export class HallScene extends Container {
       sp.height = 470;
     }
     this.portrait.mask = mask;
-    this.waiting.anchor.set(0.5);
-    this.waiting.position.set(481, 292);
-    scene.addChild(this.backdrop, this.portrait, mask, this.waiting, this.uiLayer);
+    for (const id of HALL_SCENES) this.backdropCache.set(id, hallBackdrop(textures.rawImages.scenes[id]));
+    scene.addChild(this.backdrop, this.portrait, mask, this.uiLayer);
   }
 
   setSelectedRealm(realm: RealmTier) {
@@ -91,23 +89,14 @@ export class HallScene extends Container {
   update(dtSec: number) {
     this.elapsed += dtSec;
     const tier = this.selectedRealm;
-    const raw = this.textures.rawImages;
-    const ready = !!raw.xuanfuRealms.idle[tier]?.naturalWidth && !!raw.scenes[HALL_SCENES[tier]]?.naturalWidth;
-    const scene = ready ? HALL_SCENES[tier] : 0;
-    let bg = this.backdropCache.get(scene);
-    if (!bg) {
-      bg = hallBackdrop(raw.scenes[scene]);
-      this.backdropCache.set(scene, bg);
-    }
+    const scene = HALL_SCENES[tier];
+    const bg = this.backdropCache.get(scene)!;
     if (this.backdrop.texture !== bg) {
       this.backdrop.texture = bg;
       this.backdrop.width = W;
       this.backdrop.height = H;
     }
-    const force = !this.portrait.visible || dtSec === 0;
-    this.portrait.visible = ready;
-    this.waiting.visible = !ready;
-    if (ready) this.heroRenderer.renderHallShowcase('xuanfu', tier, this.elapsed, scene, force);
+    this.heroRenderer.renderHallShowcase('xuanfu', tier, this.elapsed, scene, dtSec === 0);
   }
 
   private addLabel(

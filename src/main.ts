@@ -1,12 +1,18 @@
 import { Application, Container, Graphics } from 'pixi.js';
 import { GameEngine } from './core/engine';
-import { type GameTextures, loadCoreTextures, loadHallTextures, loadTitleTextures, warmHallPreviews } from './render/assets';
+import { type GameTextures, loadCoreTextures, loadHallTextures, loadTitleTextures } from './render/assets';
 import { STAGE_H, STAGE_W, computeStageViewport } from './render/layout';
 import { TitleScene } from './render/titleScene';
 import { HallScene } from './render/hallScene';
 import type { BattleScene } from './render/battleScene';
 import { soundEngine } from './audio/sound';
 import { platform } from './platform';
+
+declare global {
+  interface Window {
+    openingPlayer: { report: (stage: string, value: number) => void; ready: Promise<void>; downloaded: Promise<void> };
+  }
+}
 
 async function boot(): Promise<void> {
   const container = document.getElementById('app');
@@ -18,20 +24,25 @@ async function boot(): Promise<void> {
   const isTitleEntry = !qaMode || qaMode === 'title' || qaMode === 'title_menu' || qaMode === 'title_ach';
 
   const preloadedCoverVideo = isTitleEntry ? document.querySelector<HTMLVideoElement>('#cover') : null;
-  const titleReady = loadTitleTextures();
+  const opening = window.openingPlayer;
+  opening.report('engine', 0.5);
+  const titleReady = loadTitleTextures(pct => opening.report('title', pct / 100));
   let hallAssets: ReturnType<typeof loadHallTextures> | undefined = loadHallTextures();
   // 预载失败时点击可重试。
   void hallAssets.catch(() => {});
   const app = new Application();
-  await Promise.all([titleReady, app.init({
+  const rendererReady = app.init({
     resizeTo: container,
-    backgroundColor: 0x091015,
+    backgroundAlpha: 0,
     preference: 'webgl',
     antialias: false,
     roundPixels: true,
     resolution: Math.min(2, window.devicePixelRatio || 1),
     autoDensity: true,
-  })]);
+  });
+  if (isTitleEntry) soundEngine.prepareContext();
+  await Promise.all([titleReady, rendererReady]);
+  opening.report('engine', 1);
   container.appendChild(app.canvas);
 
   const engine = new GameEngine();
@@ -84,9 +95,8 @@ async function boot(): Promise<void> {
     onOpenTutorial: () => {
       void runWithCore(() => titleScene.openModal('tutorial'));
     },
-    onMenuRevealed: () => { void ensureBattleReady().catch(() => {}); },
+    onMenuRevealed: () => { void opening.downloaded.then(ensureBattleReady).catch(() => {}); },
     preloadedVideo: preloadedCoverVideo,
-    autoLoadVideo: isTitleEntry,
   });
 
   stageRoot.addChild(titleScene, transitionVeil);
@@ -102,6 +112,10 @@ async function boot(): Promise<void> {
     stageFrame.clear();
     const w = Math.round(STAGE_W * vp.scale);
     const h = Math.round(STAGE_H * vp.scale);
+    const openingLayer = document.getElementById('opening');
+    if (openingLayer) Object.assign(openingLayer.style, {
+      left: stageRoot.x + 'px', top: stageRoot.y + 'px', width: w + 'px', height: h + 'px',
+    });
     stageFrame.rect(Math.round(vp.offsetX) - 2, Math.round(vp.offsetY) - 2, w + 4, h + 4).stroke({
       color: 0x3b4d56,
       width: 2,
@@ -214,7 +228,6 @@ async function boot(): Promise<void> {
   function ensureCoreReady(): Promise<GameTextures> {
     return corePromise ??= ensureHallReady().then(async () => {
       const assets = await hallAssets!;
-      warmHallPreviews(assets);
       const textures = await loadCoreTextures(titleTex, pct => {
         coreLoadPct = pct;
         if (waitingForCore) titleScene.setLoadingHint('灵力凝聚中（' + pct + '%）');
@@ -254,7 +267,7 @@ async function boot(): Promise<void> {
       if (progEl) progEl.textContent = '准备试炼（' + coreLoadPct + '%）';
       if (bootEl) {
         bootEl.className = '';
-        bootEl.onpointerup = null;
+        document.getElementById('bootPercent')?.remove();
       }
     }, 200);
     try {
@@ -321,19 +334,21 @@ async function boot(): Promise<void> {
 
   const dismissBoot = () => {
     if (bootEl) {
+      const percent = document.getElementById('bootPercent');
+      if (percent) percent.textContent = '100%';
       bootEl.classList.add('fade');
-      // 从 DOM 删除 video 会触发浏览器自动暂停，保持挂载直至离开游戏。
-      bootEl.onpointerup = null;
     }
   };
 
   if (isTitleEntry) {
     if (qaMode === 'title_menu') titleScene.revealMenuInstant();
     if (qaMode === 'title_ach') titleScene.openModal('achievements');
-    if (bootEl?.dataset.enter) titleScene.triggerMenuReveal();
+    void ensureHallReady().catch(() => {});
+    app.render();
+    await opening.ready;
+    titleScene.setVideoActive(true);
     app.render();
     dismissBoot();
-    void ensureHallReady().catch(() => {});
   } else if (qaMode === 'title_guide') {
     titleScene.setVideoActive(false);
     await ensureCoreReady();
@@ -360,6 +375,6 @@ async function boot(): Promise<void> {
 boot().catch((err) => {
   console.error('WebGL boot failed:', err);
   const prog = document.getElementById('bootProgress');
-  document.getElementById('boot')?.classList.remove('cover');
+  document.getElementById('bootPercent')?.remove();
   if (prog) prog.textContent = `启动失败：${String(err)}`;
 });

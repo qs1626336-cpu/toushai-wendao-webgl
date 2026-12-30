@@ -660,7 +660,7 @@ export function buildDiceToneVariants(
     const cv = document.createElement('canvas');
     cv.width = w;
     cv.height = h;
-    const ctx = cv.getContext('2d')!;
+    const ctx = cv.getContext('2d', { willReadFrequently: true })!;
     ctx.imageSmoothingEnabled = false;
     if (img.naturalWidth) {
       ctx.drawImage(img, 0, 0, w, h);
@@ -812,7 +812,7 @@ export function buildBlackFlameDiceTextures(
   const refCv = document.createElement('canvas');
   refCv.width = 15;
   refCv.height = 16;
-  const refCtx = refCv.getContext('2d')!;
+  const refCtx = refCv.getContext('2d', { willReadFrequently: true })!;
   if (refImg?.naturalWidth) refCtx.drawImage(refImg, 0, 0, 15, 16);
   const refData = refCtx.getImageData(0, 0, 15, 16).data;
 
@@ -852,7 +852,7 @@ export function buildBlackFlameDiceTextures(
       const lcv = document.createElement('canvas');
       lcv.width = 15;
       lcv.height = 16;
-      const lctx = lcv.getContext('2d')!;
+      const lctx = lcv.getContext('2d', { willReadFrequently: true })!;
       lctx.drawImage(lightImg, 0, 0, 15, 16);
       const ldata = lctx.getImageData(0, 0, 15, 16).data;
       for (let y = 0; y < 16; y++) {

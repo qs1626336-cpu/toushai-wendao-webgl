@@ -146,30 +146,25 @@ export type HeroTextures = {
 
 export const HALL_SCENES = [0, 2, 5, 6] as const;
 
-// 渡口与炼气人物就绪即可进大厅，高阶预览与战局共用图片缓存。
+// 大厅四境界共享战斗缓存。在开放切换前完成解码，避免点选时更换占位图。
 export async function loadHallTextures(): Promise<HeroTextures> {
-  const [scene, tao] = await Promise.all([
-    loadHtmlImage('./assets/scenes/s0.webp'), loadHtmlImage('./assets/tao.png'),
-  ]);
-  const scenes = [scene];
-  const xuanfuRealms: GameTextures['rawImages']['xuanfuRealms'] = {
-    idle: [tao], cast: [], orb: new Image(), island: new Image(), edict: new Image(),
+  const decoded = async (url: string) => {
+    const img = await loadHtmlImage(url);
+    await img.decode();
+    return img;
   };
-  const rawImages = { tao, scenes, xuanfuRealms };
-  return { rawImages };
-}
-
-// 首次唤出菜单后再加载三个高阶预览，避免与封面视频、按钮和 WebGL 引擎抢带宽。
-export function warmHallPreviews({ rawImages }: HeroTextures): void {
-  const { scenes, xuanfuRealms } = rawImages;
-  HALL_SCENES.slice(1).forEach((id, i) => {
-    void Promise.all([loadHtmlImage('./assets/scenes/s' + id + '.webp'),
-      loadHtmlImage('./assets/hero/xuanfu_' + (i + 1) + '_idle.png')])
-      .then(([bg, hero]) => {
-        scenes[id] = bg;
-        xuanfuRealms.idle[i + 1] = hero;
-      }).catch(() => { /* 完整资源加载时重试 */ });
-  });
+  const scenes: HTMLImageElement[] = [];
+  const idle = await Promise.all(HALL_SCENES.map(async (scene, tier) => {
+    const [bg, hero] = await Promise.all([
+      decoded('./assets/scenes/s' + scene + '.webp'),
+      decoded(tier ? './assets/hero/xuanfu_' + tier + '_idle.webp' : './assets/tao.png'),
+    ]);
+    scenes[scene] = bg;
+    return hero;
+  }));
+  return { rawImages: { tao: idle[0], scenes, xuanfuRealms: {
+    idle, cast: [], orb: new Image(), island: new Image(), edict: new Image(),
+  } } };
 }
 
 /**
@@ -231,7 +226,7 @@ export async function loadCoreTextures(
 
   // 玄符道四阶超清真透明底原画 + 视频纯发光叠加层（青风旋涡 / 化神金轮万丈光）
   const heroRealmsPromise = Promise.all([
-    ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_idle.png`).then((img) => { bump(); return img; })),
+    ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_idle.webp`).then((img) => { bump(); return img; })),
     ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_cast.png`).then((img) => { bump(); return img; })),
     loadHtmlImage('./assets/hero/xuanfu_2_orb.png').then((img) => { bump(); return img; }),
     loadHtmlImage('./assets/hero/xuanfu_3_island.png').then((img) => { bump(); return img; }),

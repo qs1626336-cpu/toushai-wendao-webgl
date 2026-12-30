@@ -241,7 +241,8 @@ export class RealmHeroHDRenderer {
     g.clearRect(0, 0, hw, hh);
 
     // 主角双脚精准落在画面下方 89% 处（y = 564），并将秘境原画的真实站立地面（134/150）1:1 对齐到此像素！
-    const footX = realmTier >= 2 ? hw * 0.475 : hw * 0.495;
+    // 以面部中心为横向基准，抵消各原画头部相对靴底的偏移。战斗坐标保持不变。
+    const footX = [294, 310, 302, 301][realmTier] ?? hw / 2;
     const footY = 564;
 
     // 1. 叠入对应境界的对战夜战秘境实景底图（横向对准战斗内主角站立石台 x≈102/500，纵向地面 134/150 严丝合缝对齐 footY！）
@@ -301,7 +302,7 @@ export class RealmHeroHDRenderer {
       g.save();
       g.imageSmoothingEnabled = true;
       g.imageSmoothingQuality = 'high';
-      const sc = realmTier === 3 ? 2.0 : 2.04;
+      const sc = 2.02;
       g.translate(footX, footY);
       g.scale(sc, sc);
       g.translate(-footX, -footY);
@@ -331,7 +332,7 @@ export class RealmHeroHDRenderer {
       g.restore();
     } else {
       // 炼气期：复刻原版 6 部件动态拂尘/飘带/呼吸像素骨骼（72 * 5.2 = 374px，与高三阶身高完全齐平！）
-      this.drawLianqiDynamicRig(footX + 4, footY + 3, 5.2, t, false);
+      this.drawLianqiDynamicRig(footX, footY, 5.25, t, false);
       for (let i = 0; i < 6; i++) {
         const ang = t * 1.35 + (i * TAU) / 6;
         const sx = footX + cos(ang) * 116;

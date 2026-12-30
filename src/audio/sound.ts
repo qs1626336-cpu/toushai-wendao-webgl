@@ -141,14 +141,15 @@ export class SoundEngine {
 
   private fetchClip(id: string): Promise<ArrayBuffer | null> {
     if (!this.cache[id]) {
-      this.cache[id] = fetch(`./audio/${id}.mp3`)
+      this.cache[id] = fetch(`./audio/${id}.mp3`, { priority: id === 'mountain' ? 'low' : 'auto' })
         .then((r) => (r.ok ? r.arrayBuffer() : null))
         .catch(() => null);
     }
     return this.cache[id];
   }
 
-  unlock(): void {
+  // 音频设备的首次初始化可能阻塞数百毫秒。加载画面内建图，用户手势后再恢复播放。
+  prepareContext(): void {
     if (typeof window === 'undefined') return;
     try {
       if (!this.ctx) {
@@ -214,6 +215,15 @@ export class SoundEngine {
 
         this.applyMix();
       }
+    } catch {
+      this.ctx = null;
+    }
+  }
+
+  unlock(): void {
+    if (!this.ctx) this.prepareContext();
+    if (!this.ctx) return;
+    try {
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().then(() => this.syncSceneSynth()).catch(() => {});
       } else {

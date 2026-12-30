@@ -48,7 +48,6 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #091015;
     }
     #app canvas {
       display: block;
@@ -102,68 +101,20 @@
     }
     #boot.fade #dice img { animation-play-state: paused; }
     #bootProgress:empty { display: none; }
-    #boot.cover {
-      padding: max(8px,var(--sat)) max(12px,var(--sar)) max(8px,var(--sab)) max(12px,var(--sal));
-      background: #091015;
-      cursor: pointer;
-    }
-    #boot.cover > :not(#opening), #boot:not(.cover) #opening { display: none; }
     #opening {
-      width: min(100%, (100vh - 16px) * 1620 / 818);
-      aspect-ratio: 1620 / 818;
-      position: relative;
+      position: fixed;
       overflow: hidden;
-      container-type: inline-size;
-      background: black;
+      pointer-events: none;
     }
-    #opening video { width: 100%; height: 100%; object-fit: cover; object-position: center; }
-    #opening span {
-      position: absolute; inset: auto 0 0; text-align: center;
-      font-size: 1.36cqw; padding: 5cqw 0 3.1cqw; letter-spacing: 0;
-      background: linear-gradient(transparent,#040810aa);
-      text-shadow: 0 1px 3px black;
-    }
-    @media (pointer: coarse), (max-height: 520px) {
-      #loader {
-      display: grid;
-      justify-items: center;
-      gap: clamp(18px, 3.8vh, 30px);
-      font-size: clamp(16px, 2.7vh, 23px);
-      letter-spacing: .16em;
-      color: #ffe6a1;
-    }
-    #dice {
-      display: flex;
-      gap: clamp(12px, 3vh, 26px);
-    }
-    #dice img {
-      width: clamp(30px, 6.25vh, 60px);
-      aspect-ratio: 15 / 16;
-      image-rendering: pixelated;
-      transform-origin: 50% 100%;
-      animation: hop 1.32s infinite;
-      animation-delay: calc(var(--i) * 110ms - 1.32s);
-    }
-    @keyframes hop {
-      0%, 42%, 100% { transform: none; }
-      5% { transform: scale(1.06,.90); animation-timing-function: ease-out; }
-      21% { transform: translateY(-64%) rotate(-8deg); animation-timing-function: ease-in; }
-      36% { transform: scale(1.09,.87); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      #dice img { animation: none; }
-    }
-    #boot.fade #dice img { animation-play-state: paused; }
-    #bootProgress:empty { display: none; }
-    #boot.cover { padding: 6px max(28px,var(--sal),var(--sar)); }
-    }
+    #cover { width: 100%; height: 100%; display: block; object-fit: cover; }
+    #bootPercent { display: inline-block; width: 3.5em; text-align: right; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+    #boot.fade { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 140ms ease, visibility 0s 140ms; }
     #boot small {
       font-size: 13px;
       font-weight: 400;
       color: #9cb7b2;
       letter-spacing: 1px;
     }
-    #boot.fade { opacity: 0; pointer-events: none; }
     #turn {
       display: none;
       position: fixed;
@@ -198,36 +149,16 @@
     <div>请将设备旋转至横屏</div>
     <small>投骰问道 · 横屏后继续游戏</small>
   </div>
+  <div id="opening"><video id="cover" muted playsinline preload="auto"></video></div>
   <div id="boot">
-    <div id="opening">
-      <video id="cover" muted playsinline loop preload="auto"></video>
-      <span>✦　点击任意处 · 开启问道　✦</span>
-    </div>
     <div id="loader" role="status">
       <div id="dice" aria-hidden="true"><!-- opening-dice --></div>
-      <div>问道路构筑中</div>
+      <div>问道路构筑中 <span id="bootPercent">0%</span></div>
     </div>
     <small id="bootProgress"></small>
   </div>
   <script>
-    // 在模块下载前显示封面，并保留引擎就绪前的首次点击。
-    if (['', 'title', 'title_menu', 'title_ach'].includes(new URLSearchParams(location.search).get('qa') || '')) {
-      const boot = document.getElementById('boot');
-      const video = document.getElementById('cover');
-      video.dataset.url = './assets/title/cover.mp4?v=185';
-      video.addEventListener('playing', () => {
-        if (!boot.classList.contains('fade') && !boot.dataset.enter && !video.dataset.inactive) {
-          boot.classList.add('cover');
-        }
-      }, { once: true });
-      /* opening-player */
-      boot.onpointerup = () => {
-        if (!boot.classList.contains('cover')) return;
-        boot.dataset.enter = '1';
-        boot.querySelector('#opening span').textContent = '问道路构筑中';
-        if (video.paused) video.play().catch(() => {});
-      };
-    }
+    /* opening-player */
   </script>
   <div id="app"></div>
   <script type="module" src="/src/main.ts"></script>
