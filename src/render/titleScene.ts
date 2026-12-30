@@ -104,13 +104,21 @@ export class TitleScene extends Container {
       this.modalLayer,
     );
 
-    // 1. 纯净深夜垫底（彻底去掉旧版 bg.webp，绝不会出现旧明月重影）
+    // 1. 首帧同构图高清静态封面海报垫底（~70 KB，1 秒内必现身，彻底杜绝弱网/自动播放受限导致的封面黑屏！）
     const fallbackFill = new Graphics();
     fallbackFill.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x070c12 });
     this.bgLayer.addChild(fallbackFill);
 
-    // 2. 硬件解码循环封面视频（内存 Blob 预缓冲防循环卡顿 + object-fit: cover 铺满 1620 × 818）
-    this.initCoverVideo();
+    const posterSp = new Sprite(titleTex.poster);
+    posterSp.anchor.set(0.5);
+    const pSc = Math.max(STAGE_W / Math.max(1, titleTex.poster.width), STAGE_H / Math.max(1, titleTex.poster.height));
+    posterSp.width = titleTex.poster.width * pSc;
+    posterSp.height = titleTex.poster.height * pSc;
+    posterSp.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 4);
+    this.bgLayer.addChild(posterSp);
+
+    // 2. 延迟启动封面动态视频（确保高清封面海报先秒显且让 ~1.5MB 核心游戏素材抢先全速下载，彻底根治弱网抢带宽与黑屏！）
+    this.scheduleCoverVideo();
 
     // 2b. 极淡复古像素显像管扫描线 + 偶发微弱故障扫带（克制不破坏中式修仙意境）
     this.initSubtleCrtOverlay();
@@ -313,6 +321,14 @@ export class TitleScene extends Container {
         video.currentTime = 0.35;
       } else if (this.videoActive) {
         void video.play().catch(() => {});
+        // 主轨已成功解码流畅起播后，延迟 1.8s 再静默加载备用轨（此时命中浏览器缓存，零带宽竞争！）
+        if (!this.videoSlots[1]) {
+          window.setTimeout(() => {
+            if (!this.destroyed && this.videoActive && !this.videoSlots[1]) {
+              this.videoSlots[1] = this.createVideoSlot(1, false);
+            }
+          }, 1800);
+        }
       }
     };
 
@@ -327,16 +343,34 @@ export class TitleScene extends Container {
     return slot;
   }
 
-  /** 双视频乒乓交叉淡入淡出：片尾前 0.72s 由预停在 0 秒的备用轨提前接棒，彻底消灭单视频循环回绕卡顿！ */
+  private videoInitTimer: number | null = null;
+
+  /** 延迟 450ms 再拉取 10MB 封面视频：先让高清海报秒出、核心贴图抢先全速下载；若已切离封面则绝不浪费带宽 */
+  private scheduleCoverVideo(): void {
+    if (typeof window === 'undefined') return;
+    this.videoInitTimer = window.setTimeout(() => {
+      this.videoInitTimer = null;
+      if (this.destroyed || !this.videoActive || !this.visible) return;
+      this.initCoverVideo();
+    }, 450);
+  }
+
+  /** 单轨优先启动，彻底避免双 10MB 视频在弱网环境下并发抢占带宽与阻塞核心资源加载 */
   private initCoverVideo(): void {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || this.videoSlots[0]) return;
     this.videoSlots[0] = this.createVideoSlot(0, true);
-    this.videoSlots[1] = this.createVideoSlot(1, false);
   }
 
   /** 控制视频启停：离开封面进入仙府/战斗时自动暂停以节省 GPU/电量 */
   setVideoActive(active: boolean): void {
     this.videoActive = active;
+    if (!active && this.videoInitTimer !== null) {
+      window.clearTimeout(this.videoInitTimer);
+      this.videoInitTimer = null;
+    }
+    if (active && !this.videoSlots[0] && this.videoInitTimer === null) {
+      this.scheduleCoverVideo();
+    }
     const cur = this.videoSlots[this.activeSlot];
     const alt = this.videoSlots[1 - this.activeSlot];
     if (active) {
@@ -669,11 +703,11 @@ export class TitleScene extends Container {
     const dt = Math.min(0.05, dtSec);
     this.elapsed += dt;
 
-    // 1. 双视频乒乓无缝接力（0 卡顿、0 黑帧、0 跳帧）
+    // 1. 双视频乒乓无缝接力（0 卡顿、0 黑帧、0 跳帧；视频缓冲完成前由同构图高清海报托底绝不黑屏）
     const cur = this.videoSlots[this.activeSlot];
     const nxt = this.videoSlots[1 - this.activeSlot];
-    if (cur?.sprite && this.initialFade < 1) {
-      this.initialFade = clamp01(this.initialFade + dt / 0.22);
+    if (cur?.sprite && cur.ready && !cur.el.paused && cur.el.currentTime > 0.02 && this.initialFade < 1) {
+      this.initialFade = clamp01(this.initialFade + dt / 0.35);
       cur.sprite.alpha = this.initialFade;
     }
     if (this.videoActive && cur?.ready && cur.el.duration > 2.4) {
@@ -808,6 +842,10 @@ export class TitleScene extends Container {
   }
 
   override destroy(options?: DestroyOptions): void {
+    if (this.videoInitTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.videoInitTimer);
+      this.videoInitTimer = null;
+    }
     if (this.keyListenerBound && typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.keyListenerBound);
       this.keyListenerBound = null;

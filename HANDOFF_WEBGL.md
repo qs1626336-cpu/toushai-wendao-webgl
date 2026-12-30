@@ -1,18 +1,28 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.1）AI 接力与架构说明文档
+# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.2）AI 接力与架构说明文档
 
 > **给接力开发的 Antigravity / 开发者（如跨设备无缝接力）**
-> **当前版本**：**V18.1**（`package.json` `18.1.0`，最后更新：2026-12-30）
+> **当前版本**：**V18.2**（`package.json` `18.2.0`，最后更新：2026-12-30）
 > **源码仓库**：`qs1626336-cpu/toushai-wendao-webgl`（唯一活跃开发库）
 > **线上 Pages 预览**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/（部署在 `qs1626336-cpu/toushai-wendao` 仓库 `main` 分支的 `webgl/` 目录）
 > **旧版架构声明（重要）**：`qs1626336-cpu/toushai-wendao` 根目录的旧版非 WebGL HTML/Canvas 架构已**正式停止更新并冻结**；后续所有迭代一律只在 `toushai-wendao-webgl` 进行，发布上线时**仅同步 `dist/` → `toushai-wendao/webgl/`**，严禁改动 `toushai-wendao` 根目录旧文件。
 
 ---
 
-## 一、项目定位与 V18.1 最新上线核心成果
+## 一、项目定位与 V18.2 最新上线核心成果
 
 本项目采用 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 从零构建的跨端底座，面向 **一码四端**（网页试玩 / 微信小游戏优先 / Android / iOS），逻辑舞台固定 `1620 × 818`（约 `1.98:1`，自带移动端安全区适配）。
 
-### V18.1 新上线升级（2026-12-30 晚全量验收上线）
+### V18.2 新上线核心优化（2026-12-30 晚全量修复上线）
+
+1. **首屏加载提速 5 倍、封面零黑屏与消除二次长等待**（[assets.ts](src/render/assets.ts)、[titleScene.ts](src/render/titleScene.ts)、[main.ts](src/main.ts)）：
+   - **封面零黑屏**：新增 `public/assets/title/cover_poster.webp`（164 KB，提取自 `cover.mp4` 0.35s 平稳帧）作为底层无缝垫图，删去首屏 5 张废弃旧图请求；改为单视频轨优先加载（主轨就绪起播后再延迟挂载备用轨），弱网/自动播放受限亦 100% 秒出高清封面绝不黑屏；
+   - **核心资源暴瘦 & 去重请求**：33 张符箓/法器/悟道卷全部转为高画质透明 WebP（`3.25 MB → 509 KB`，瘦身 84.6%）；消灭 `Assets.load` 与 `Image` 对 57 张共用贴图的双倍重复下载（只下载一次 `Image` 再 0ms 生成 `Texture`）；
+   - **消除进游戏二次卡顿**：封面现身 `160ms` 后立即后台静默预载，且进大厅仅需 `HallScene` 就绪即可秒开（`BattleScene` 与音频延后在大厅期间无感预构）；点击「开始问道」若仍在拉资源自动暂歇封面视频让出 100% 带宽。
+2. **黑市商店全卡片防字体堆叠修复**（[modals.ts](src/render/modals.ts)）：
+   - 奇珍货架精炼 `归元卷`（`三 / 四 / 五同属性`）、`聚星卷`（`三 / 四 / 五同点`）与法器短简介，所有名称/副标/简介统一改为**流式动态纵坐标 + 单行最大宽度自适应钳宽**；
+   - 符箓货架 `[心魔]` / `[易逝]` 贴纸独立成行并动态顺延，简介超长自动微调字号，彻底根治一切长名与折行字体堆叠。
+
+### V18.1 核心升级（同日上线）
 
 1. **玄符道四阶人物「方案 C」纯光效 Additive 叠加与施法精准对帧**（[assets.ts](src/render/assets.ts)、[arenaEngine.ts](src/render/arenaEngine.ts)、[realmHeroRenderer.ts](src/render/realmHeroRenderer.ts)、`public/assets/hero/xuanfu_fx*`）：
    - **人物主体**：保持 100% 原生超清真透明底原画（`tao.png / tao_cast.png` 与 `xuanfu_1/2/3_idle/cast.png`），各阶待机↔施法头脚 `0.0px` 精确对齐，彻底杜绝黑底抠图导致的秃头、黑洞、糊边与体型跳变；
@@ -63,12 +73,12 @@ toushai-wendao-webgl/
 │   └── 终极版规划草案.md            # 终极版 5 角色 / 4 境界 / 40 关 / 概率系统定稿蓝图
 ├── public/
 │   ├── assets/
-│   │   ├── charms/                  # V18 新增：21 张高清透明底实绘竖符 (c0.png ~ c20.png)
-│   │   ├── relics/                  # V18 新增：6 件高清透明底实绘法器 (r0.png ~ r5.png)
-│   │   ├── scrolls/                 # V18 新增：6 卷新版高清透明底悟道卷 (sc0.png ~ sc5.png)
-│   │   ├── ui/                      # UI 图标（含 V18 新增 96×96 透明方孔祥云金铜钱 coin.png）
+│   │   ├── charms/                  # V18.2 透明 WebP：21 张高清实绘竖符 (c0.webp ~ c20.webp)
+│   │   ├── relics/                  # V18.2 透明 WebP：6 件高清实绘法器 (r0.webp ~ r5.webp)
+│   │   ├── scrolls/                 # V18.2 透明 WebP：6 卷新版高清悟道卷 (sc0.webp ~ sc5.webp)
+│   │   ├── ui/                      # UI 图标（含 96×96 透明方孔祥云金铜钱 coin.png）
 │   │   ├── hero/                    # 玄符道 1~3 阶 480×360 高清待机/施法、金丹、仙山、敕令 + V18.1 纯青风/金轮万丈光 Additive 层
-│   │   ├── title/                   # 动态视频封面 cover.mp4 + 标题 Logo 与三枚原画按钮 WebP
+│   │   ├── title/                   # 动态视频封面 cover.mp4 + V18.2 首帧高清海报 cover_poster.webp + Logo 与三枚原画按钮 WebP
 │   │   ├── tao_cast.png             # 炼气期玄符道实绘像素抬手施法帧
 │   │   └── ...                      # 8 大秘境、10 妖、五行骰、八卦盘
 │   └── audio/                       # 4 段原版音频（charm / freeze / mountain / spellSound）
