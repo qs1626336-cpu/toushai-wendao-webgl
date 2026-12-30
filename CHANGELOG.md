@@ -4,6 +4,12 @@
 
 ---
 
+## V18.7.1（2026-12-31） 移动端开屏视频播放兼容修复
+
+- 移除不支持 MSE 设备（如 iPhone Safari）原生回退中的 `blob:` URL，直走 HTTP 原生缓冲循环并在幕布后主动触发静音起播，解决手机端开屏动画卡成静态图的问题。
+- MSE 路径首轮追加后立即驱动静音解码，超时/异常平滑降级至原生 HTTP 循环且不隐藏 `<video>`；移除 `#opening` 的 `contain: strict` 并补齐 `webkit-playsinline` / `x5-playsinline`。
+- `TitleScene` 补齐 `playing`/`timeupdate` 同步撤去静态海报，以及原生 `touchstart`/`pointerdown` 自动播放手势解锁兜底。
+
 ## V18.7（2026-12-31） 开屏视频预缓冲与大厅视觉精修
 
 - 开屏视频改为全量预下载至内存后再起播（MSE 预追加两轮约 11.5 秒，不支持 MSE 时走本地 Blob 原生循环），封面阶段延后大厅与战斗后台预载，消除首播卡顿。

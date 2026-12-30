@@ -105,9 +105,8 @@
       position: fixed;
       overflow: hidden;
       pointer-events: none;
-      contain: strict;
     }
-    #cover { width: 100%; height: 100%; display: block; object-fit: cover; will-change: transform; transform: translateZ(0); }
+    #cover { width: 100%; height: 100%; display: block; object-fit: cover; }
     #bootPercent { display: inline-block; width: 3.5em; text-align: right; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
     #boot.fade { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 140ms ease, visibility 0s 140ms; }
     #boot small {
@@ -150,7 +149,7 @@
     <div>请将设备旋转至横屏</div>
     <small>投骰问道 · 横屏后继续游戏</small>
   </div>
-  <div id="opening"><video id="cover" muted playsinline preload="auto"></video></div>
+  <div id="opening"><video id="cover" muted playsinline webkit-playsinline x5-playsinline preload="auto"></video></div>
   <div id="boot">
     <div id="loader" role="status">
       <div id="dice" aria-hidden="true"><!-- opening-dice --></div>

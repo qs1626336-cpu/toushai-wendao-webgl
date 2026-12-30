@@ -1,10 +1,10 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.7）
+# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.7.1）
 
 基于 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 构建的新架构跨端重制工程，面向网页试玩、微信小游戏、Android 与 iOS（一码四端）。
 
 > 旧版非 WebGL 架构已正式停止更新；后续所有功能迭代均在本仓库（`toushai-wendao-webgl`）开发，并仅将 `dist/` 构建产物同步至 `toushai-wendao/webgl/` 发布线上预览。
 
-- **当前版本**：**V18.7** (`18.7.0`，2026-12-31)
+- **当前版本**：**V18.7.1** (`18.7.1`，2026-12-31)
 - **在线试玩预览（GitHub Pages）**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/
 - **版本更新日志**：[`CHANGELOG.md`](./CHANGELOG.md)
 - **跨机接力开发必读交接文档**：[`HANDOFF_WEBGL.md`](./HANDOFF_WEBGL.md)

@@ -1,14 +1,14 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.7）AI 接力与架构说明文档
+# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.7.1）AI 接力与架构说明文档
 
 > **给接力开发的 Antigravity / 开发者（如跨设备无缝接力）**
-> **当前版本**：**V18.7**（`package.json` `18.7.0`，最后更新：2026-12-31）
+> **当前版本**：**V18.7.1**（`package.json` `18.7.1`，最后更新：2026-12-31）
 > **源码仓库**：`qs1626336-cpu/toushai-wendao-webgl`（唯一活跃开发库）
 > **线上 Pages 预览**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/（部署在 `qs1626336-cpu/toushai-wendao` 仓库 `main` 分支的 `webgl/` 目录）
 > **旧版架构声明（重要）**：`qs1626336-cpu/toushai-wendao` 根目录的旧版非 WebGL HTML/Canvas 架构已**正式停止更新并冻结**；后续所有迭代一律只在 `toushai-wendao-webgl` 进行，发布上线时**仅同步 `dist/` → `toushai-wendao/webgl/`**，严禁改动 `toushai-wendao` 根目录旧文件。
 
 ---
 
-## 一、项目定位与 V18.7 最新上线核心成果
+## 一、项目定位与 V18.7.1 最新上线核心成果
 
 本项目采用 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 从零构建的跨端底座，面向 **一码四端**（网页试玩 / 微信小游戏优先 / Android / iOS），逻辑舞台固定 `1620 × 818`（约 `1.98:1`，自带移动端安全区适配）。
 

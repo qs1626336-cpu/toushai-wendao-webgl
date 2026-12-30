@@ -54,6 +54,9 @@ export class TitleScene extends Container {
   private revealT = 0;
   private sheenBaseOffset = 0;
   private keyListenerBound: ((ev: KeyboardEvent) => void) | null = null;
+  private videoPlayingBound: (() => void) | null = null;
+  private videoFailedBound: (() => void) | null = null;
+  private gestureUnlockBound: (() => void) | null = null;
 
   private activeModal: null | 'tutorial' | 'achievements' = null;
   private tutorialStep = 0;
@@ -103,8 +106,20 @@ export class TitleScene extends Container {
     this.bgLayer.addChild(posterSp);
 
     this.video = callbacks.preloadedVideo ?? null;
-    // 静态海报只在视频不可用时显示。
-    this.video?.addEventListener('coverfailed', () => { this.bgLayer.visible = true; });
+    // 静态海报在视频未起播或失败时兜底；视频一旦实际播放立即隐去海报避免遮挡。
+    if (this.video) {
+      this.videoPlayingBound = () => {
+        if (this.video && !this.video.hidden && this.video.dataset.active && !this.video.paused && this.video.readyState >= 2) {
+          this.bgLayer.visible = false;
+        }
+      };
+      this.videoFailedBound = () => {
+        this.bgLayer.visible = true;
+      };
+      this.video.addEventListener('playing', this.videoPlayingBound);
+      this.video.addEventListener('timeupdate', this.videoPlayingBound);
+      this.video.addEventListener('coverfailed', this.videoFailedBound);
+    }
 
     // 2b. 极淡复古像素显像管扫描线（克制不破坏中式修仙意境）
     this.initSubtleCrtOverlay();
@@ -208,6 +223,19 @@ export class TitleScene extends Container {
         }
       };
       window.addEventListener('keydown', this.keyListenerBound);
+      // 移动端若被自动播放策略拦截，首次原生触摸/点击时立即在受信手势内解锁播放
+      this.gestureUnlockBound = () => {
+        const video = this.video;
+        if (!this.visible || !video || video.hidden || !video.dataset.active || !video.paused) return;
+        video.muted = true;
+        void video.play().then(() => {
+          if (video.dataset.active && !video.paused && video.readyState >= 2) {
+            this.bgLayer.visible = false;
+          }
+        }).catch(() => {});
+      };
+      window.addEventListener('touchstart', this.gestureUnlockBound, { passive: true });
+      window.addEventListener('pointerdown', this.gestureUnlockBound, { passive: true });
     }
   }
 
@@ -241,9 +269,19 @@ export class TitleScene extends Container {
       return;
     }
     video.dataset.active = '1';
+    video.muted = true;
     video.style.visibility = 'visible';
-    if (video.readyState >= 2) this.bgLayer.visible = false;
-    if (video.paused) void video.play().catch(() => { this.bgLayer.visible = true; });
+    if (!video.paused && video.readyState >= 2) {
+      this.bgLayer.visible = false;
+      return;
+    }
+    void video.play().then(() => {
+      if (video.dataset.active && !video.paused && video.readyState >= 2) {
+        this.bgLayer.visible = false;
+      }
+    }).catch(() => {
+      this.bgLayer.visible = true;
+    });
   }
 
   private setZoom(scale: number): void {
@@ -640,6 +678,22 @@ export class TitleScene extends Container {
     if (this.keyListenerBound && typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.keyListenerBound);
       this.keyListenerBound = null;
+    }
+    if (this.gestureUnlockBound && typeof window !== 'undefined') {
+      window.removeEventListener('touchstart', this.gestureUnlockBound);
+      window.removeEventListener('pointerdown', this.gestureUnlockBound);
+      this.gestureUnlockBound = null;
+    }
+    if (this.video) {
+      if (this.videoPlayingBound) {
+        this.video.removeEventListener('playing', this.videoPlayingBound);
+        this.video.removeEventListener('timeupdate', this.videoPlayingBound);
+        this.videoPlayingBound = null;
+      }
+      if (this.videoFailedBound) {
+        this.video.removeEventListener('coverfailed', this.videoFailedBound);
+        this.videoFailedBound = null;
+      }
     }
     this.video?.pause();
     this.video?.removeAttribute('src');
