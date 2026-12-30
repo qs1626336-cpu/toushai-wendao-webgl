@@ -38,16 +38,6 @@ export function hallBackdrop(img: HTMLImageElement) {
   ctx.fillRect(0, 0, w, h);
   return linear(ctx);
 }
-export function heroMask() {
-  const ctx = surface(400, 400);
-  const gradient = ctx.createRadialGradient(200, 200, 0, 200, 200, 200);
-  gradient.addColorStop(0.54, '#fff');
-  gradient.addColorStop(0.71, '#eee');
-  gradient.addColorStop(1, '#000');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 400, 400);
-  return linear(ctx);
-}
 export function hallHighlight(tier: boolean) {
   const ctx = surface(228, 80);
   const gradient = ctx.createLinearGradient(0, 0, tier ? 0 : 228, tier ? 80 : 0);

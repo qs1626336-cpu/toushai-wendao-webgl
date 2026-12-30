@@ -105,8 +105,9 @@
       position: fixed;
       overflow: hidden;
       pointer-events: none;
+      contain: strict;
     }
-    #cover { width: 100%; height: 100%; display: block; object-fit: cover; }
+    #cover { width: 100%; height: 100%; display: block; object-fit: cover; will-change: transform; transform: translateZ(0); }
     #bootPercent { display: inline-block; width: 3.5em; text-align: right; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
     #boot.fade { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 140ms ease, visibility 0s 140ms; }
     #boot small {

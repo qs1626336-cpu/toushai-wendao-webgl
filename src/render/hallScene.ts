@@ -10,7 +10,7 @@ import { realmResist } from '../core/rules';
 import { STAGE_H, STAGE_W } from './layout';
 import { PALETTE, createButton, drawStonePanel, drawHalfHpBars, makeText } from './theme';
 import { RealmHeroHDRenderer } from './realmHeroRenderer';
-import { hallBackdrop, hallHighlight, heroMask } from './hallBackdrop';
+import { hallBackdrop, hallHighlight } from './hallBackdrop';
 import { hallIcon, skillIcon, schoolMark } from './hallIcons';
 import { soundEngine } from '../audio/sound';
 
@@ -61,7 +61,7 @@ export class HallScene extends Container {
 
   constructor(
     private engine: GameEngine,
-    textures: HeroTextures,
+    private textures: HeroTextures,
     private actions: HallActions,
   ) {
     super();
@@ -70,15 +70,10 @@ export class HallScene extends Container {
     scene.scale.set(STAGE_W / W, STAGE_H / H);
     this.addChild(scene, this.modalLayer);
     this.portrait = new Sprite(this.heroRenderer.hallTexture);
-    const mask = new Sprite(heroMask());
-    for (const sp of [this.portrait, mask]) {
-      sp.position.set(256, 57);
-      sp.width = 450;
-      sp.height = 470;
-    }
-    this.portrait.mask = mask;
-    for (const id of HALL_SCENES) this.backdropCache.set(id, hallBackdrop(textures.rawImages.scenes[id]));
-    scene.addChild(this.backdrop, this.portrait, mask, this.uiLayer);
+    this.portrait.position.set(256, 57);
+    this.portrait.width = 450;
+    this.portrait.height = 470;
+    scene.addChild(this.backdrop, this.portrait, this.uiLayer);
   }
 
   setSelectedRealm(realm: RealmTier) {
@@ -90,7 +85,11 @@ export class HallScene extends Container {
     this.elapsed += dtSec;
     const tier = this.selectedRealm;
     const scene = HALL_SCENES[tier];
-    const bg = this.backdropCache.get(scene)!;
+    let bg = this.backdropCache.get(scene);
+    if (!bg) {
+      bg = hallBackdrop(this.textures.rawImages.scenes[scene]);
+      this.backdropCache.set(scene, bg);
+    }
     if (this.backdrop.texture !== bg) {
       this.backdrop.texture = bg;
       this.backdrop.width = W;
@@ -195,11 +194,15 @@ export class HallScene extends Container {
     this.uiLayer.addChild(hp);
     this.addLabel('道心抗性', 1090, 108, 15, 0xd2d9d5);
     this.addLabel(this.resist[tier], 1195, 108, 17, 0x8ee7ce, true, 1);
-    const seal = this.picture(skillIcon(hero.id, tier), 718, 182, 42, 56);
+    const badge = new Graphics();
+    badge.circle(728, 182, 26).fill({ color: 0x0c161e, alpha: 0.88 }).stroke({ color: 0xc99c52, width: 1.6, alpha: 0.88 });
+    badge.circle(728, 182, 23).stroke({ color: 0x5c727a, width: 1, alpha: 0.45 });
+    this.uiLayer.addChild(badge);
+    const seal = this.picture(skillIcon(hero.id, tier), 728, 182, 27, 36);
     seal.anchor.set(0.5);
-    seal.rotation = 0.14;
-    this.addLabel(hero.evolutions[tier].skillName, 747, 167, 21, PALETTE.goldBright, true);
-    this.addLabel(skillSummary[tier], 747, 199, 16, PALETTE.textCream, false, 0, 448);
+    seal.rotation = 0;
+    this.addLabel(hero.evolutions[tier].skillName, 770, 167, 21, PALETTE.goldBright, true);
+    this.addLabel(skillSummary[tier], 770, 199, 16, PALETTE.textCream, false, 0, 425);
   }
   private tiers() {
     const prof = this.engine.profile;

@@ -27,9 +27,9 @@ async function boot(): Promise<void> {
   const opening = window.openingPlayer;
   opening.report('engine', 0.5);
   const titleReady = loadTitleTextures(pct => opening.report('title', pct / 100));
-  let hallAssets: ReturnType<typeof loadHallTextures> | undefined = loadHallTextures();
+  let hallAssets: ReturnType<typeof loadHallTextures> | undefined = isTitleEntry ? undefined : loadHallTextures();
   // 预载失败时点击可重试。
-  void hallAssets.catch(() => {});
+  void hallAssets?.catch(() => {});
   const app = new Application();
   const rendererReady = app.init({
     resizeTo: container,
@@ -95,7 +95,7 @@ async function boot(): Promise<void> {
     onOpenTutorial: () => {
       void runWithCore(() => titleScene.openModal('tutorial'));
     },
-    onMenuRevealed: () => { void opening.downloaded.then(ensureBattleReady).catch(() => {}); },
+    onMenuRevealed: () => { void ensureHallReady().catch(() => {}); },
     preloadedVideo: preloadedCoverVideo,
   });
 
@@ -343,12 +343,14 @@ async function boot(): Promise<void> {
   if (isTitleEntry) {
     if (qaMode === 'title_menu') titleScene.revealMenuInstant();
     if (qaMode === 'title_ach') titleScene.openModal('achievements');
-    void ensureHallReady().catch(() => {});
     app.render();
     await opening.ready;
     titleScene.setVideoActive(true);
     app.render();
     dismissBoot();
+    window.setTimeout(() => {
+      if (activeMode === 'title') void ensureHallReady().catch(() => {});
+    }, 800);
   } else if (qaMode === 'title_guide') {
     titleScene.setVideoActive(false);
     await ensureCoreReady();

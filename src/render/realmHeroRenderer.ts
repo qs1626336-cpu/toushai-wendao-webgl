@@ -225,14 +225,14 @@ export class RealmHeroHDRenderer {
     g.restore();
   }
 
-  /** 为选角大厅渲染「实景秘境背景 + 四阶动态待机主角」（608×592 超清动态展示窗，脚底严丝合缝踩在秘境地面） */
-  renderHallShowcase(characterId: CharacterId, realmTier: number, t: number, sceneId: number, force = false): void {
+  /** 为选角大厅渲染透明底「四阶动态待机主角」（608×634，脚底对齐 footY=564 并由外层舞台落到背景地面） */
+  renderHallShowcase(characterId: CharacterId, realmTier: number, t: number, _sceneId: number, force = false): void {
     const now = performance.now();
     if (!force && now - this.lastHallMs < 24) return;
     this.lastHallMs = now;
 
     const hw = this.hallCanvas.width; // 608
-    const hh = this.hallCanvas.height; // 592
+    const hh = this.hallCanvas.height; // 634
     const prevCtx = this.ctx;
     this.ctx = this.hallCtx;
     const g = this.ctx;
@@ -240,52 +240,14 @@ export class RealmHeroHDRenderer {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, hw, hh);
 
-    // 主角双脚精准落在画面下方 89% 处（y = 564），并将秘境原画的真实站立地面（134/150）1:1 对齐到此像素！
     // 以面部中心为横向基准，抵消各原画头部相对靴底的偏移。战斗坐标保持不变。
     const footX = [294, 310, 302, 301][realmTier] ?? hw / 2;
     const footY = 564;
 
-    // 1. 叠入对应境界的对战夜战秘境实景底图（横向对准战斗内主角站立石台 x≈102/500，纵向地面 134/150 严丝合缝对齐 footY！）
-    const bgImg = this.textures.rawImages.scenes[sceneId] ?? this.textures.rawImages.scenes[0];
-    if (bgImg?.naturalWidth) {
-      g.save();
-      g.imageSmoothingEnabled = false;
-      const iw = bgImg.naturalWidth; // 500
-      const ih = bgImg.naturalHeight; // 150
-      // 令绘制高度 = 684（地面位于 684 * 134 / 150 ≈ 611），向上偏移 -47px 使原画地面精准落在 y = 564 且底部无黑边
-      const bgScale = 684 / ih;
-      const drawW = iw * bgScale;
-      const drawH = ih * bgScale;
-      const groundInBg = (134 / 150) * drawH;
-      const bgY = min(0, max(hh - drawH, footY - groundInBg));
-      // 战斗内主角站于 x=93/500（各场景左下石阶/渡口/云台实体地面区），按场景微调取景让建筑与地面最佳入画
-      const heroSceneX = sceneId === 0 ? 96 : sceneId === 2 ? 102 : sceneId === 5 ? 98 : 108;
-      const driftX = sin(t * 0.42) * 5;
-      const sx = max(0, min(drawW - hw, heroSceneX * bgScale - footX + driftX));
-      g.drawImage(bgImg, -sx, bgY, drawW, drawH);
-      g.restore();
-    } else {
-      g.fillStyle = '#0d161e';
-      g.fillRect(0, 0, hw, hh);
-    }
-
-    // 2. 轻度顶部暗角与极低底部压暗（保留完整地面石砖与台阶质感，绝不遮挡脚底接地感）
-    const topGrad = g.createLinearGradient(0, 0, 0, 110);
-    topGrad.addColorStop(0, 'rgba(6, 12, 18, 0.52)');
-    topGrad.addColorStop(1, 'rgba(6, 12, 18, 0)');
-    g.fillStyle = topGrad;
-    g.fillRect(0, 0, hw, 110);
-
-    const botGrad = g.createLinearGradient(0, hh - 74, 0, hh);
-    botGrad.addColorStop(0, 'rgba(5, 10, 15, 0)');
-    botGrad.addColorStop(1, 'rgba(5, 10, 15, 0.54)');
-    g.fillStyle = botGrad;
-    g.fillRect(0, hh - 74, hw, 74);
-
     const auraCol = realmTier >= 3 ? '#ffd868' : realmTier === 2 ? '#6ee8ff' : realmTier === 1 ? '#5ef0b4' : '#7ef2c2';
 
-    // 3. 主角背后柔和氛围逆光 + 紧贴靴底的真实接地投影（确保双靴牢牢踩在实景地面上！）
-    this.glow(footX, footY - 196, 232, auraCol, realmTier === 0 ? 0.14 : 0.22);
+    // 1. 主角背后柔和氛围逆光 + 紧贴靴底的真实接地投影（透明画布直接叠于大厅背景之上，无重影无方框边）
+    this.glow(footX, footY - 196, 224, auraCol, realmTier === 0 ? 0.14 : 0.22);
     g.save();
     g.fillStyle = 'rgba(4, 9, 15, 0.72)';
     g.beginPath();
@@ -297,7 +259,7 @@ export class RealmHeroHDRenderer {
     g.fill();
     g.restore();
 
-    // 4. 对应四境界的实时动态待机主角（100% 原生超清真透明底原画 + 精准身高统一 + 视频纯光效 Additive 叠加）
+    // 2. 对应四境界的实时动态待机主角（100% 原生超清真透明底原画 + 精准身高统一 + 视频纯光效 Additive 叠加）
     if (characterId === 'xuanfu' && realmTier >= 1) {
       g.save();
       g.imageSmoothingEnabled = true;
@@ -341,12 +303,14 @@ export class RealmHeroHDRenderer {
       }
     }
 
-    // 5. 前景缓升灵火星尘，让实景与人物融为一体
+    // 3. 环绕主角缓升的灵火星尘（柔化约束在主角周围，避免碰触画布边界出现裁切感）
     for (let i = 0; i < 12; i++) {
       const ph0 = (t * (0.22 + (i % 3) * 0.06) + i * 0.173) % 1;
-      const px = 42 + ((i * 89) % (hw - 84)) + sin(t * 1.1 + i * 2.1) * 18;
-      const py = hh - 52 - ph0 * (hh - 96);
-      const a = sin(ph0 * PI) * 0.68;
+      const spread = (((i * 89) % 300) - 150) * (1 - ph0 * 0.25);
+      const px = max(42, min(hw - 42, footX + spread + sin(t * 1.1 + i * 2.1) * 16));
+      const py = footY - 16 - ph0 * (footY - 72);
+      const edgeFade = max(0, min(1, 1 - abs(px - footX) / 195));
+      const a = sin(ph0 * PI) * 0.68 * edgeFade;
       g.save();
       g.globalAlpha = clamp01(a);
       g.fillStyle = i % 3 === 0 ? '#fff6cf' : auraCol;
