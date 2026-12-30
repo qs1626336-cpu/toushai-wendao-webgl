@@ -8,8 +8,8 @@
   <meta name="theme-color" content="#091015" />
   <title>投骰问道 · 山门夜战（WebGL 跨端版）</title>
   <link rel="icon" href="./assets/dice/金-5.png" />
-  <link rel="preload" as="image" href="./assets/title/cover_poster.webp" type="image/webp" />
-  <link rel="preload" as="image" href="./assets/title/logo.webp" type="image/webp" />
+  <link rel="preload" as="image" href="./assets/title/cover_poster.webp?v=184" type="image/webp" />
+  <link rel="preload" as="script" href="./assets/title/loop.js?v=184" />
   <style>
     :root {
       --sat: env(safe-area-inset-top, 0px);
@@ -71,7 +71,31 @@
       letter-spacing: 3px;
       font-size: 20px;
       font-weight: 700;
-      transition: opacity 0.25s ease;
+      transition: opacity 0.1s ease;
+    }
+    #boot.cover {
+      padding: max(8px,var(--sat)) max(12px,var(--sar)) max(8px,var(--sab)) max(12px,var(--sal));
+      background: #091015;
+      cursor: pointer;
+    }
+    #boot.cover > :not(#opening), #boot:not(.cover) #opening { display: none; }
+    #opening {
+      width: min(100%, (100vh - 16px) * 1620 / 818);
+      aspect-ratio: 1620 / 818;
+      position: relative;
+      overflow: hidden;
+      container-type: inline-size;
+      background: center / cover var(--poster);
+    }
+    #opening video { width: 100%; height: 100%; object-fit: cover; object-position: 50% 45.7%; }
+    #opening span {
+      position: absolute; inset: auto 0 0; text-align: center;
+      font-size: 1.36cqw; padding: 5cqw 0 3.1cqw; letter-spacing: 0;
+      background: linear-gradient(transparent,#040810aa);
+      text-shadow: 0 1px 3px black;
+    }
+    @media (pointer: coarse), (max-height: 520px) {
+      #boot.cover { padding: 6px max(28px,var(--sal),var(--sar)); }
     }
     #boot small {
       font-size: 13px;
@@ -115,9 +139,35 @@
     <small>投骰问道 · 横屏后继续游戏</small>
   </div>
   <div id="boot">
+    <div id="opening">
+      <video id="cover" muted playsinline loop preload="auto"></video>
+      <span>✦　点击任意处 · 开启问道　✦</span>
+    </div>
     <div>投骰问道 · 山门开启中…</div>
     <small id="bootProgress">正在载入 WebGL 像素引擎与素材</small>
   </div>
+  <script>
+    // 在模块下载前显示封面，并保留引擎就绪前的首次点击。
+    if (['', 'title', 'title_menu', 'title_ach'].includes(new URLSearchParams(location.search).get('qa') || '')) {
+      const boot = document.getElementById('boot');
+      const video = document.getElementById('cover');
+      boot.style.setProperty('--poster', 'url("./assets/title/cover_poster.webp?v=184")');
+      boot.classList.add('cover');
+      video.dataset.url = './assets/title/cover.mp4?v=184';
+      const player = document.createElement('script');
+      player.src = './assets/title/loop.js?v=184';
+      player.onerror = () => {
+        video.src = video.dataset.url;
+        video.play().catch(() => {});
+      };
+      document.head.appendChild(player);
+      boot.onpointerup = () => {
+        boot.dataset.enter = '1';
+        boot.querySelector('span').textContent = '山门开启中…';
+        if (video.paused) video.play().catch(() => {});
+      };
+    }
+  </script>
   <div id="app"></div>
   <script type="module" src="/src/main.ts"></script>
 </body>

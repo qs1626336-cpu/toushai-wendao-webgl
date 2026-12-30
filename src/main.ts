@@ -1,10 +1,10 @@
 import { Application, Container, Graphics } from 'pixi.js';
 import { GameEngine } from './core/engine';
-import { type GameTextures, loadCoreTextures, loadTitleTextures } from './render/assets';
+import { type GameTextures, loadCoreTextures, loadHallTextures, loadTitleTextures } from './render/assets';
 import { STAGE_H, STAGE_W, computeStageViewport } from './render/layout';
 import { TitleScene } from './render/titleScene';
 import { HallScene } from './render/hallScene';
-import { BattleScene } from './render/battleScene';
+import type { BattleScene } from './render/battleScene';
 import { soundEngine } from './audio/sound';
 import { platform } from './platform';
 
@@ -17,26 +17,13 @@ async function boot(): Promise<void> {
   const qaMode = new URLSearchParams(window.location.search).get('qa');
   const isTitleEntry = !qaMode || qaMode === 'title' || qaMode === 'title_menu' || qaMode === 'title_ach';
 
-  // 0ms 最高优先级预热 1.22MB faststart 动态封面视频，与 WebGL 初始化及封面贴图并行流式下载，确保揭幕第一眼即在播放
-  let preloadedCoverVideo: HTMLVideoElement | null = null;
-  if (isTitleEntry && typeof document !== 'undefined') {
-    const v = document.createElement('video');
-    v.src = './assets/title/cover.mp4';
-    v.muted = true;
-    v.defaultMuted = true;
-    v.loop = false;
-    v.playsInline = true;
-    v.setAttribute('playsinline', '');
-    v.setAttribute('webkit-playsinline', '');
-    v.preload = 'auto';
-    v.crossOrigin = 'anonymous';
-    v.load();
-    void v.play().catch(() => {});
-    preloadedCoverVideo = v;
-  }
-
+  const preloadedCoverVideo = isTitleEntry ? document.querySelector<HTMLVideoElement>('#cover') : null;
+  const titleReady = loadTitleTextures();
+  let hallAssets: ReturnType<typeof loadHallTextures> | undefined = loadHallTextures();
+  // 预载失败时点击可重试。
+  void hallAssets.catch(() => {});
   const app = new Application();
-  await app.init({
+  await Promise.all([titleReady, app.init({
     resizeTo: container,
     backgroundColor: 0x091015,
     preference: 'webgl',
@@ -44,16 +31,13 @@ async function boot(): Promise<void> {
     roundPixels: true,
     resolution: Math.min(2, window.devicePixelRatio || 1),
     autoDensity: true,
-  });
+  })]);
   container.appendChild(app.canvas);
 
   const engine = new GameEngine();
   soundEngine.setFlags(engine.profile.settings.musicOn, engine.profile.settings.soundOn);
 
-  // 第一阶段极速首屏：仅拉取 5 张轻量封面 WebP（~250 KB），与 1.22MB 流式封面视频并行就绪
-  const titleTex = await loadTitleTextures((pct) => {
-    if (progEl) progEl.textContent = `正在开启山门（${pct}%）`;
-  });
+  const titleTex = await titleReady;
 
   window.addEventListener('pointerdown', () => soundEngine.unlock(), { passive: true });
   window.addEventListener('keydown', () => soundEngine.unlock());
@@ -95,18 +79,12 @@ async function boot(): Promise<void> {
 
   const titleScene = new TitleScene(engine, titleTex, {
     onEnterHall: () => {
-      // 玩家要进游戏时若后台尚在拉资源，先暂歇封面视频把 100% 带宽让给核心资源
-      if (!hallScene) titleScene.setVideoActive(false);
-      void runWithCore(() => { void switchSceneAnimated('hall'); });
+      void enterHall();
     },
     onOpenTutorial: () => {
-      void runWithCore(() => {
-        titleScene.openModal('tutorial');
-      });
+      void runWithCore(() => titleScene.openModal('tutorial'));
     },
-    onMenuRevealed: () => {
-      ensureCoreReady().catch(() => {});
-    },
+    onMenuRevealed: () => { void ensureBattleReady().catch(() => {}); },
     preloadedVideo: preloadedCoverVideo,
     autoLoadVideo: isTitleEntry,
   });
@@ -143,6 +121,8 @@ async function boot(): Promise<void> {
     } else if (mode === 'hall' && hallScene) {
       soundEngine.setScene(-1);
       hallScene.rebuild();
+      performance.mark('hall-visible');
+      void ensureBattleReady().then(() => soundEngine.prefetch()).catch(() => {});
     } else if (mode === 'battle' && battleScene) {
       battleScene.enter();
     }
@@ -161,7 +141,8 @@ async function boot(): Promise<void> {
     transitionVeil.alpha = 0;
     try {
       const battleIntro = Boolean(opts?.battleIntro && mode === 'battle');
-      await fadeVeil(0, 1, battleIntro ? 280 : 180);
+      const enteringHall = activeMode === 'title' && mode === 'hall';
+      await fadeVeil(0, 1, battleIntro ? 280 : enteringHall ? 75 : 180);
       if (opts?.beforeSwitch) {
         const ok = opts.beforeSwitch();
         if (ok === false) {
@@ -174,10 +155,10 @@ async function boot(): Promise<void> {
         // 黑屏峰值瞬间挂载对战区渐显幕布：全屏先淡开显现下方操作台与侧栏，上方夜战对战区随后缓缓揭幕！
         battleScene.playEntryReveal();
         await new Promise<void>((r) => window.setTimeout(r, 90));
-      } else {
+      } else if (!enteringHall) {
         await new Promise<void>((r) => window.setTimeout(r, 30));
       }
-      await fadeVeil(1, 0, battleIntro ? 440 : 240);
+      await fadeVeil(1, 0, battleIntro ? 440 : enteringHall ? 125 : 240);
     } finally {
       transitionVeil.alpha = 0;
       transitionVeil.visible = false;
@@ -185,95 +166,114 @@ async function boot(): Promise<void> {
     }
   }
 
-  let coreTexturesReady: GameTextures | null = null;
-  let corePromise: Promise<{ textures: GameTextures; hall: HallScene }> | null = null;
-  let battlePromise: Promise<BattleScene> | null = null;
+  let hallPromise: Promise<HallScene> | undefined;
+  let corePromise: Promise<GameTextures> | undefined;
+  let battlePromise: Promise<BattleScene> | undefined;
+  let startingRun = false;
+  let entering = false;
 
-  const ensureBattleReady = async (): Promise<BattleScene> => {
-    if (battleScene) return battleScene;
-    if (!battlePromise) {
-      battlePromise = (async () => {
-        const { textures } = await ensureCoreReady();
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        const nextBattle = new BattleScene(engine, textures, {
+  function ensureHallReady(): Promise<HallScene> {
+    if (hallPromise) return hallPromise;
+    hallAssets ??= loadHallTextures();
+    hallPromise = hallAssets.then((assets) => {
+      // HallScene 的旧签名要求全集，实际只读大厅资源。战斗与教程始终等待完整集合。
+      const hall = new HallScene(engine, assets as GameTextures, {
+        onStartRun: (charId, realm) => void startBattle(() => { engine.startNewRun(charId, realm); }),
+        onResumeRun: () => void startBattle(() => engine.resumeSavedRun()),
+        onBackTitle: () => { if (!startingRun) void switchSceneAnimated('title'); },
+      });
+      hall.visible = false;
+      hallScene = hall;
+      stageRoot.addChild(hall, transitionVeil);
+      performance.mark('hall-ready');
+      return hall;
+    }).catch(err => {
+      hallPromise = undefined;
+      hallAssets = undefined;
+      throw err;
+    });
+    return hallPromise;
+  }
+
+  async function enterHall() {
+    if (transitioning || waitingForCore || entering) return;
+    entering = true;
+    const hint = window.setTimeout(() => titleScene.setLoadingHint('正在进入山门…'), 180);
+    try {
+      await ensureHallReady();
+      titleScene.setLoadingHint(null);
+      void switchSceneAnimated('hall');
+    } catch (err) {
+      console.error(err);
+      titleScene.setLoadingHint('资源载入失败，请再点重试', true);
+    } finally {
+      clearTimeout(hint);
+      entering = false;
+    }
+  }
+
+  function ensureCoreReady(): Promise<GameTextures> {
+    return corePromise ??= ensureHallReady().then(async () => {
+      const textures = await loadCoreTextures(titleTex, pct => {
+        coreLoadPct = pct;
+        if (waitingForCore) titleScene.setLoadingHint('灵力凝聚中（' + pct + '%）');
+        if (startingRun && progEl) progEl.textContent = '准备试炼（' + pct + '%）';
+      });
+      // 将完整四境界素材补入大厅持有的同一对象。
+      const assets = await hallAssets!;
+      Object.assign(assets.rawImages, textures.rawImages);
+      titleScene.setCoreTextures(textures);
+      return textures;
+    }).catch(err => {
+      corePromise = undefined;
+      coreLoadPct = 0;
+      throw err;
+    });
+  }
+
+  function ensureBattleReady(): Promise<BattleScene> {
+    return battlePromise ??= Promise.all([ensureCoreReady(), import('./render/battleScene')])
+      .then(([textures, { BattleScene }]) => {
+        const battle = new BattleScene(engine, textures, {
           onBackHall: () => { void switchSceneAnimated('hall'); },
         });
-        nextBattle.visible = false;
-        battleScene = nextBattle;
-        stageRoot.addChild(battleScene, transitionVeil);
-        return battleScene;
-      })();
+        battle.visible = false;
+        battleScene = battle;
+        stageRoot.addChild(battle, transitionVeil);
+        return battle;
+      }).catch(err => {
+        battlePromise = undefined;
+        throw err;
+      });
+  }
+
+  async function startBattle(beforeSwitch: () => boolean | void) {
+    if (startingRun || transitioning) return;
+    startingRun = true;
+    const hint = window.setTimeout(() => {
+      if (progEl) progEl.textContent = '准备试炼（' + coreLoadPct + '%）';
+      if (bootEl) {
+        bootEl.className = '';
+        bootEl.onpointerup = null;
+      }
+    }, 200);
+    try {
+      await ensureBattleReady();
+      clearTimeout(hint);
+      bootEl?.classList.add('fade');
+      await switchSceneAnimated('battle', { battleIntro: true, beforeSwitch });
+    } catch (err) {
+      console.error(err);
+      bootEl?.classList.add('fade');
+      window.alert('试炼资源载入失败，请重试');
+    } finally {
+      clearTimeout(hint);
+      startingRun = false;
     }
-    return battlePromise;
-  };
-
-  const ensureCoreReady = () => {
-    if (!corePromise) {
-      corePromise = (async () => {
-        let nextHall: HallScene | null = null;
-        try {
-          const textures = await loadCoreTextures(titleTex, (pct) => {
-            coreLoadPct = pct;
-            if (waitingForCore) {
-              titleScene.setLoadingHint(`灵力凝聚中（${pct}%）`);
-            }
-          });
-          coreTexturesReady = textures;
-          titleScene.setCoreTextures(textures);
-
-          // 仅需先建完选角大厅即可秒开进大厅，绝不让 BattleScene 阻塞从封面进游戏！
-          await new Promise<void>((r) => requestAnimationFrame(() => r()));
-          nextHall = new HallScene(engine, textures, {
-            onStartRun: (charId, realm) => {
-              void (async () => {
-                await ensureBattleReady();
-                await switchSceneAnimated('battle', {
-                  battleIntro: true,
-                  beforeSwitch: () => {
-                    engine.startNewRun(charId, realm);
-                  },
-                });
-              })();
-            },
-            onResumeRun: () => {
-              void (async () => {
-                await ensureBattleReady();
-                await switchSceneAnimated('battle', {
-                  battleIntro: true,
-                  beforeSwitch: () => engine.resumeSavedRun(),
-                });
-              })();
-            },
-            onBackTitle: () => { void switchSceneAnimated('title'); },
-          });
-          nextHall.visible = false;
-
-          hallScene = nextHall;
-          stageRoot.addChild(hallScene, transitionVeil);
-
-          // 空闲时在后台提前建好 BattleScene 与音频预载，玩家在选角大厅挑选期间 0 感知完成
-          window.setTimeout(() => {
-            ensureBattleReady().catch(() => {});
-            soundEngine.prefetch();
-          }, 220);
-
-          return { textures, hall: hallScene };
-        } catch (err) {
-          nextHall?.destroy({ children: true });
-          corePromise = null;
-          coreLoadPct = 0;
-          throw err;
-        }
-      })();
-    }
-    return corePromise;
-  };
+  }
 
   async function runWithCore(action: () => void): Promise<void> {
-    if (hallScene && coreTexturesReady) {
-      action();
-      return;
-    }
+    if (waitingForCore || entering) return;
     waitingForCore = true;
     titleScene.setLoadingHint(`灵力凝聚中（${coreLoadPct}%）`);
     try {
@@ -313,7 +313,7 @@ async function boot(): Promise<void> {
     rendererType: app.renderer.name,
     switchScene: (mode: 'title' | 'hall' | 'battle') => {
       if (mode === 'title') switchScene('title');
-      else if (mode === 'hall') void runWithCore(() => switchScene('hall'));
+      else if (mode === 'hall') void ensureHallReady().then(() => switchScene('hall'));
       else void runWithCore(() => { void ensureBattleReady().then(() => switchScene('battle')); });
     },
     getViewport: () => computeStageViewport(app.screen.width, app.screen.height, platform.getSafeArea()),
@@ -322,21 +322,18 @@ async function boot(): Promise<void> {
   const dismissBoot = () => {
     if (bootEl) {
       bootEl.classList.add('fade');
-      setTimeout(() => bootEl.remove(), 260);
+      // 从 DOM 删除 video 会触发浏览器自动暂停，保持挂载直至离开游戏。
+      bootEl.onpointerup = null;
     }
   };
 
   if (isTitleEntry) {
     if (qaMode === 'title_menu') titleScene.revealMenuInstant();
     if (qaMode === 'title_ach') titleScene.openModal('achievements');
-    // 方案 1：最多等待 1.5s 让 1.22MB faststart 封面动画真正动起来再拉开山门帷幕，95%+ 玩家第一眼即见完整活封面！
-    if (progEl) progEl.textContent = '山门初开，灵气汇聚中…';
-    await titleScene.waitForCoverMotion(1500);
+    if (bootEl?.dataset.enter) titleScene.triggerMenuReveal();
+    app.render();
     dismissBoot();
-    // 动态封面已起播后延迟 220ms 静默在后台拉取 ~1.5MB 核心素材：既不与首帧视频抢带宽，点击「开启问道」仍秒进大厅
-    window.setTimeout(() => {
-      ensureCoreReady().catch(() => {});
-    }, 220);
+    void ensureHallReady().catch(() => {});
   } else if (qaMode === 'title_guide') {
     titleScene.setVideoActive(false);
     await ensureCoreReady();
@@ -363,5 +360,6 @@ async function boot(): Promise<void> {
 boot().catch((err) => {
   console.error('WebGL boot failed:', err);
   const prog = document.getElementById('bootProgress');
+  document.getElementById('boot')?.classList.remove('cover');
   if (prog) prog.textContent = `启动失败：${String(err)}`;
 });

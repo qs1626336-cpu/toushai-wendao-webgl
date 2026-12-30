@@ -1,18 +1,24 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.3）AI 接力与架构说明文档
+# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.3.1）AI 接力与架构说明文档
 
 > **给接力开发的 Antigravity / 开发者（如跨设备无缝接力）**
-> **当前版本**：**V18.3**（`package.json` `18.3.0`，最后更新：2026-12-30）
+> **当前版本**：**V18.3.1**（`package.json` `18.3.1`，最后更新：2026-12-30）
 > **源码仓库**：`qs1626336-cpu/toushai-wendao-webgl`（唯一活跃开发库）
 > **线上 Pages 预览**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/（部署在 `qs1626336-cpu/toushai-wendao` 仓库 `main` 分支的 `webgl/` 目录）
 > **旧版架构声明（重要）**：`qs1626336-cpu/toushai-wendao` 根目录的旧版非 WebGL HTML/Canvas 架构已**正式停止更新并冻结**；后续所有迭代一律只在 `toushai-wendao-webgl` 进行，发布上线时**仅同步 `dist/` → `toushai-wendao/webgl/`**，严禁改动 `toushai-wendao` 根目录旧文件。
 
 ---
 
-## 一、项目定位与 V18.3 最新上线核心成果
+## 一、项目定位与 V18.3.1 最新上线核心成果
 
 本项目采用 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 从零构建的跨端底座，面向 **一码四端**（网页试玩 / 微信小游戏优先 / Android / iOS），逻辑舞台固定 `1620 × 818`（约 `1.98:1`，自带移动端安全区适配）。
 
-### V18.3 新上线核心优化（2026-12-30 晚全量实机验收上线）
+### V18.3.1 封面与入场修复
+
+- HTML 先显示封面并记录首次点击，视频与 WebGL 并行启动。封面菜单约 310 ms 后可操作。
+- 封面 1280×720、24 fps、7.25 秒、971208 字节。暗场重叠 14 帧后接回连续画面。分片 MP4 由 `public/assets/title/loop.js` 通过 MediaSource 顺序追加，定期清理旧缓冲。不支持时走原生循环，禁止播放时保留同帧海报。
+- 大厅首屏只依赖渡口、炼气人物和五颗装饰骰。战斗模块与完整贴图后台加载，开始试炼前检查就绪状态。大厅界面沿用原版。
+
+### V18.3 历史版本（2026-12-30 晚全量实机验收上线）
 
 1. **动态封面流式瘦身 88.1% + 0ms 最高优先级起播揭幕**（`public/assets/title/cover.mp4`、`index.html`、`src/main.ts`、`src/render/titleScene.ts`）：
    - 原 `10.21 MB`（`1920×1080`、含静音废音轨、`moov` 在文件末尾）封面视频重编为 **`1.22 MB`（`1280×720` Lanczos `libx264 CRF 24`，无音轨，`moov@32` `faststart`）**，缩小 88.1% 且像素细节与原片几乎无差异；同步清理 `index.html` 残留的 3 条旧封面图预载（省 421 KB 无效请求）；
@@ -164,7 +170,7 @@ npx vite preview --host 127.0.0.1 --port 4173 --strictPort
 - **PixiJS v8 踩坑提示**：
   - `getChunkyTexture()` 仅支持 ASCII 数字与 `X/+/-`，**不可用于中文大字**；中文醒目大字统一使用 `makeText(..., { bold: true, stroke })`；
   - `ColorMatrixFilter` 叠加 `saturate()` 与 `brightness()` 时，第二个调用必须传 `multiply = true`，否则会清空前一个矩阵；
-  - `<video>` 单轨循环回绕必有解码器寻道卡顿，双轨乒乓预解码交叉溶解可彻底根治；
+  - 替换封面需保留分片 MP4、连续接缝和匹配的 AVC 编码标识，检查原生循环回退。
   - 仙品卡面流光统一通过 `attachImmortalSheen(parent, sp, opts)` 挂载（Sprite Alpha Mask 严格裁剪在像素轮廓内，零方框溢色）。
 - **实机视觉 QA 铁律**：每次修改视觉/UI/动效后必须构建并在真实浏览器（1280×720）截屏，关键人物/图标需做局部放大核验零秃头、零黑洞、零错位、零报错后再交付。
 - **仓库隔离铁律**：严禁修改 `toushai-wendao` 根目录旧版 v14.2 文件，线上 Pages 部署永远只覆盖 `toushai-wendao/webgl/`。

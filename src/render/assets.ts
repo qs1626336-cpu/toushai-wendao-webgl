@@ -86,14 +86,22 @@ export interface GameTextures {
   };
 }
 
+const images = new Map<string, Promise<HTMLImageElement>>();
 function loadHtmlImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve) => {
+  const existing = images.get(url);
+  if (existing) return existing;
+  const pending = new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => resolve(img);
-    img.onerror = () => resolve(img);
+    img.onerror = () => {
+      images.delete(url);
+      reject(new Error('图片加载失败 ' + url));
+    };
     img.src = url;
   });
+  images.set(url, pending);
+  return pending;
 }
 
 function yieldFrame(): Promise<void> {
@@ -112,7 +120,7 @@ function textureFromImg(img: HTMLImageElement, scaleMode: 'nearest' | 'linear'):
 export async function loadTitleTextures(onProgress?: (pct: number) => void): Promise<TitleTextures> {
   TextureSource.defaultOptions.scaleMode = 'nearest';
   const manifest: Array<[keyof TitleTextures, string]> = [
-    ['poster', './assets/title/cover_poster.webp'],
+    ['poster', './assets/title/cover_poster.webp?v=184'],
     ['logo', './assets/title/logo.webp'],
     ['btnStart', './assets/title/btn_start.webp'],
     ['btnGuide', './assets/title/btn_guide.webp'],
@@ -122,14 +130,42 @@ export async function loadTitleTextures(onProgress?: (pct: number) => void): Pro
   const out = {} as TitleTextures;
   await Promise.all(
     manifest.map(async ([key, url]) => {
-      const tex = await Assets.load<Texture>(url);
-      tex.source.scaleMode = 'linear';
+      const tex = textureFromImg(await loadHtmlImage(url), 'linear');
       out[key] = tex;
       loaded++;
       onProgress?.(Math.min(100, Math.round((loaded / manifest.length) * 100)));
     }),
   );
   return out;
+}
+
+// 大厅初始画面仅使用渡口、炼气人物和五颗装饰骰。其余境界按顺序补齐，
+// 与战斗共用同一份 Image 和程序生成的八卦，不在关键路径烘焙战斗贴图。
+let seals: BaguaTextures | undefined;
+export async function loadHallTextures() {
+  const keys = ELEMENTS.map((el, i) => el + '-' + [5, 3, 1, 4, 2][i]);
+  const [scene, tao, ...diceImages] = await Promise.all([
+    loadHtmlImage('./assets/scenes/s0.webp'), loadHtmlImage('./assets/tao.png'),
+    ...keys.map(k => loadHtmlImage('./assets/dice/' + k + '.png')),
+  ]);
+  const dice: Record<string, Texture> = {};
+  keys.forEach((k, i) => { dice[k] = textureFromImg(diceImages[i], 'nearest'); });
+  const scenes = [scene];
+  const xuanfuRealms: GameTextures['rawImages']['xuanfuRealms'] = {
+    idle: [tao], cast: [], orb: new Image(), island: new Image(), edict: new Image(),
+  };
+  const rawImages = { tao, scenes, xuanfuRealms };
+  const hall = { dice, scenes: [textureFromImg(scene, 'nearest')], rawImages,
+    bagua: seals ??= buildBaguaTextures() };
+  [2, 5, 6].forEach((id, i) => {
+    void Promise.all([loadHtmlImage('./assets/scenes/s' + id + '.webp'),
+      loadHtmlImage('./assets/hero/xuanfu_' + (i + 1) + '_idle.png')])
+      .then(([bg, hero]) => {
+        scenes[id] = bg;
+        xuanfuRealms.idle[i + 1] = hero;
+      }).catch(() => { /* 完整资源加载时重试 */ });
+  });
+  return hall;
 }
 
 /**
@@ -265,7 +301,7 @@ export async function loadCoreTextures(
   for (let i = 0; i < 6; i++) scrolls[i] = map[`scroll_${i}`];
 
   await yieldFrame();
-  const bagua = buildBaguaTextures();
+  const bagua = seals ??= buildBaguaTextures();
   if (map.ui_coin) bagua.coin = map.ui_coin;
   bump();
 
