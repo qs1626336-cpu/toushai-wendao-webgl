@@ -37,7 +37,7 @@ import { getDifficulty } from '../core/difficulties';
 import { saveProfile } from '../core/save';
 import type { BossAffixDef, Die, ElementType } from '../core/types';
 import { STAGE_H, STAGE_W, ZONES } from './layout';
-import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
+import { ELEM_COLORS, PALETTE, attachImmortalSheen, createButton, drawHalfHpBars, drawStonePanel, fitSprite, makeText } from './theme';
 import { FINAL_TIERS, getChunkyTexture } from './pixelArt';
 import { soundEngine } from '../audio/sound';
 
@@ -437,15 +437,16 @@ function buildOpeningOffer(layer: Container, host: ModalHost): void {
     card.position.set(x, cy);
     const cg = new Graphics();
     drawStonePanel(cg, 0, 0, cw, ch, { fill: 0x141d24, border: tierCol });
-    cg.rect(18, 22, 126, 206).fill({ color: shadeCol });
-    cg.rect(18, 22, 126, 206).stroke({ color: tierCol, width: 2, alpha: 0.7 });
+    // 左侧柔和品阶底晕，让高清竖符呼吸悬浮而非硬塞实心框
+    cg.ellipse(82, 126, 56, 86).fill({ color: shadeCol, alpha: 0.55 });
     card.addChild(cg);
 
     const sp = new Sprite(host.textures.charms[cid]);
     sp.anchor.set(0.5);
-    sp.scale.set(2.45);
-    sp.position.set(81, 125);
+    fitSprite(sp, 114, 196);
+    sp.position.set(82, 126);
     card.addChild(sp);
+    if (def.tier === 2) attachImmortalSheen(card, sp, { phaseOffset: i * 0.85 });
 
     const gLbl = makeText(`◆ ${GRADES[def.tier]}符箓`, 15, tierCol, { bold: true });
     gLbl.position.set(162, 26);
@@ -500,7 +501,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     h: 42,
     label: `刷新黑市 ${shop.refreshCost}`,
     icon: host.textures.bagua.coin,
-    iconSize: 17,
+    iconSize: 23,
     disabled: run.coins < shop.refreshCost,
     fontSize: 15,
     onClick: () => {
@@ -537,39 +538,52 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   drawStonePanel(lg, lx, ly, lw, lh, { fill: 0x121a20, border: PALETTE.ironEdge });
   layer.addChild(lg);
 
+  // ===== 顶部大人物信息展窗（吃掉法器下方多余空白，将人物展示区由 114px 扩大至 206px！） =====
+  const heroBoxH = 206;
   const heroBox = new Graphics();
-  drawStonePanel(heroBox, lx + 12, ly + 10, lw - 24, 114, { fill: 0x18232b, border: PALETTE.ironEdge, rivets: false });
-  drawHalfHpBars(heroBox, lx + 96, ly + 48, lw - 122, 11, run.hpHalf, run.maxHpHalf, 0x42ca9b);
+  drawStonePanel(heroBox, lx + 12, ly + 10, lw - 24, heroBoxH, { fill: 0x18232b, border: PALETTE.ironEdge, rivets: false });
+  drawHalfHpBars(heroBox, lx + 162, ly + 82, lw - 186, 13, run.hpHalf, run.maxHpHalf, 0x42ca9b);
   layer.addChild(heroBox);
 
-  const heroSp = new Sprite(host.textures.tao);
-  heroSp.anchor.set(0.5);
-  heroSp.scale.set(0.95);
-  heroSp.position.set(lx + 52, ly + 66);
-  layer.addChild(heroSp);
+  // 左侧大号实时四阶高清动态待机立绘（高 164px+，清晰锐利、灵动大气）
+  const heroMask = new Graphics();
+  heroMask.rect(lx + 14, ly + 12, 144, heroBoxH - 4).fill({ color: 0xffffff });
+  const heroSp = new Sprite(host.heroPortraitTexture);
+  heroSp.anchor.set(0.47, 0.87);
+  heroSp.scale.set(0.56);
+  heroSp.position.set(lx + 84, ly + 200);
+  heroSp.mask = heroMask;
+  layer.addChild(heroMask, heroSp);
 
-  const hName = makeText(getCharacter(run.characterId).name, 17, PALETTE.goldBright, { bold: true });
-  hName.position.set(lx + 96, ly + 18);
-  const hHp = makeText(`血量 ${fmtHp(run.hpHalf)} / ${fmtHp(run.maxHpHalf)}`, 14, PALETTE.textCream);
+  const realmInfo = getDifficulty(run.realm);
+  const realmCol = [PALETTE.jade, 0x6ecbff, 0xd8a8ff, PALETTE.goldBright][run.realm] ?? PALETTE.jade;
+  const hName = makeText(getCharacter(run.characterId).name, 20, PALETTE.goldBright, { bold: true });
+  hName.position.set(lx + 162, ly + 20);
+  const hRealm = makeText(`· ${realmInfo.name}`, 14.5, realmCol, { bold: true });
+  hRealm.position.set(lx + 162 + hName.width + 6, ly + 25);
+  const hHpLbl = makeText('气血', 13.5, PALETTE.textMuted);
+  hHpLbl.position.set(lx + 162, ly + 56);
+  const hHp = makeText(`${fmtHp(run.hpHalf)} / ${fmtHp(run.maxHpHalf)}`, 15.5, 0x7df2c3, { bold: true });
   hHp.anchor.set(1, 0);
-  hHp.position.set(lx + lw - 24, ly + 20);
-  layer.addChild(hName, hHp);
+  hHp.position.set(lx + lw - 24, ly + 54);
+  layer.addChild(hName, hRealm, hHpLbl, hHp);
 
   const coinSp = new Sprite(host.textures.bagua.coin);
-  coinSp.position.set(lx + 96, ly + 66);
-  const cVal = makeText(`${run.coins} 购买点`, 18, PALETTE.goldBright, { bold: true });
-  cVal.position.set(lx + 122, ly + 64);
+  fitSprite(coinSp, 26, 26);
+  coinSp.position.set(lx + 162, ly + 109);
+  const cVal = makeText(`${run.coins} 购买点`, 19, PALETTE.goldBright, { bold: true });
+  cVal.position.set(lx + 194, ly + 110);
   layer.addChild(coinSp, cVal);
 
   const extraN = run.extraDice.length;
-  const deckT = makeText(`骰池 ${runPool(run).length} 颗${extraN ? ` (+${extraN})` : ''}`, 13, 0x9bc4bc);
-  deckT.position.set(lx + 96, ly + 96);
+  const deckT = makeText(`骰池 ${runPool(run).length} 颗${extraN ? ` (+${extraN})` : ''}`, 13.5, 0x9bc4bc);
+  deckT.position.set(lx + 162, ly + 146);
   const poolBtn = createButton({
-    w: 112,
-    h: 28,
-    label: '牌型 / 骰池',
+    w: lw - 186,
+    h: 32,
+    label: '查看牌型 / 骰池',
     accent: 0x3b8c74,
-    fontSize: 12.5,
+    fontSize: 13,
     rivets: false,
     onClick: () => {
       soundEngine.tick(2, true);
@@ -577,26 +591,26 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       host.rebuild();
     },
   });
-  poolBtn.position.set(lx + lw - 134, ly + 90);
+  poolBtn.position.set(lx + 162, ly + 172);
   layer.addChild(deckT, poolBtn);
 
-  // 已装符箓 3 槽（点击看详情，右侧售出/折抵）
+  // 已装符箓 3 槽（紧接大人物区，点击看详情，右侧售出/折抵）
   const cHead = makeText(
     host.pendingReplaceOfferIdx !== null ? '▼ 点击下方旧符折抵替换' : `已装符箓 (${run.charms.length}/3) · 点看详情或半价出售`,
     14.5,
     host.pendingReplaceOfferIdx !== null ? PALETTE.amber : PALETTE.goldBright,
     { bold: true },
   );
-  cHead.position.set(lx + 14, ly + 134);
+  cHead.position.set(lx + 14, ly + 228);
   layer.addChild(cHead);
 
   for (let i = 0; i < 3; i++) {
     const cid = run.charms[i];
-    const sy = ly + 158 + i * 78;
+    const sy = ly + 252 + i * 74;
     const row = new Container();
     row.position.set(lx + 12, sy);
     const sg = new Graphics();
-    drawStonePanel(sg, 0, 0, lw - 24, 72, {
+    drawStonePanel(sg, 0, 0, lw - 24, 68, {
       fill: cid !== undefined ? 0x172128 : 0x10171c,
       border: host.pendingReplaceOfferIdx !== null && cid !== undefined ? PALETTE.amber : 0x4b5e67,
       rivets: false,
@@ -608,26 +622,28 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       const asc = isCharmAscended(run, cid);
       const vis = charmVisualTheme(def.tier, asc);
       const refund = charmSellValue(cid, asc);
-      if (asc && host.pendingReplaceOfferIdx === null) {
+      if (host.pendingReplaceOfferIdx === null) {
+        const baseFill = asc ? vis.fill : [0x12221e, 0x1a1829, 0x221c12][def.tier];
         sg.clear();
-        drawStonePanel(sg, 0, 0, lw - 24, 72, { fill: vis.fill, border: vis.border, rivets: false });
+        drawStonePanel(sg, 0, 0, lw - 24, 68, { fill: baseFill, border: vis.border, rivets: false });
       }
       const sp = new Sprite(host.textures.charms[cid]);
       sp.anchor.set(0.5);
-      sp.scale.set(0.88);
-      sp.position.set(26, 36);
+      fitSprite(sp, 32, 54);
+      sp.position.set(28, 34);
       row.addChild(sp);
+      if (def.tier === 2) attachImmortalSheen(row, sp, { pseudoGod: asc, intensity: 0.88, phaseOffset: i * 0.7 });
 
       const gradeTag = charmGradeLabel(def.tier, asc);
       const nm = makeText(asc ? `${def.name} [${gradeTag}]` : def.name, 15.5, asc ? vis.title : PALETTE.goldBright, { bold: true });
-      nm.position.set(52, 10);
+      nm.position.set(54, 9);
       const ds = makeText(`${gradeTag}符箓 · 点看详情`, 12.5, asc ? vis.title : 0xa8c8c0);
-      ds.position.set(52, 34);
+      ds.position.set(54, 33);
       row.addChild(nm, ds);
 
       // 点击卡片区看大字详情
       const hitArea = new Graphics();
-      hitArea.rect(0, 0, lw - 114, 72).fill({ color: 0xffffff, alpha: 0.001 });
+      hitArea.rect(0, 0, lw - 114, 68).fill({ color: 0xffffff, alpha: 0.001 });
       hitArea.eventMode = 'static';
       hitArea.cursor = 'pointer';
       hitArea.on('pointerup', () => {
@@ -640,7 +656,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
 
       const sellB = createButton({
         w: 82,
-        h: 36,
+        h: 34,
         label: host.pendingReplaceOfferIdx !== null ? '折抵换' : `售 +${refund}`,
         accent: host.pendingReplaceOfferIdx !== null ? PALETTE.amber : 0xb87e3b,
         fontSize: 13,
@@ -657,39 +673,44 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
           host.rebuild();
         },
       });
-      sellB.position.set(lw - 112, 18);
+      sellB.position.set(lw - 112, 17);
       row.addChild(sellB);
     } else {
       const et = makeText('空符槽', 14, 0x6c7f88);
       et.anchor.set(0.5);
-      et.position.set((lw - 24) * 0.5, 36);
+      et.position.set((lw - 24) * 0.5, 34);
       row.addChild(et);
     }
     layer.addChild(row);
   }
 
   // 随身法器栏（支持点看详情 + 半价出售）
-  const relY = ly + 402;
+  const relY = ly + 482;
   const relRow = new Container();
   relRow.position.set(lx + 12, relY);
   const relG = new Graphics();
-  drawStonePanel(relG, 0, 0, lw - 24, 72, { fill: 0x162129, border: 0x4b5e67, rivets: false });
+  drawStonePanel(relG, 0, 0, lw - 24, 68, { fill: 0x162129, border: 0x4b5e67, rivets: false });
   relRow.addChild(relG);
   if (run.bag !== null) {
     const rel = RELICS[run.bag];
+    const relBorder = [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][rel.tier];
+    const relFill = [0x12221e, 0x1a1829, 0x221c12][rel.tier];
+    relG.clear();
+    drawStonePanel(relG, 0, 0, lw - 24, 68, { fill: relFill, border: relBorder, rivets: false });
     const sp = new Sprite(host.textures.relics[rel.id]);
     sp.anchor.set(0.5);
-    sp.scale.set(1.28);
-    sp.position.set(30, 36);
+    fitSprite(sp, 48, 48);
+    sp.position.set(32, 34);
     relRow.addChild(sp);
-    const rt = makeText(rel.name, 16, PALETTE.goldBright, { bold: true });
-    rt.position.set(60, 12);
+    if (rel.tier === 2) attachImmortalSheen(relRow, sp, { intensity: 0.9, phaseOffset: 1.5 });
+    const rt = makeText(rel.name, 16, relBorder, { bold: true });
+    rt.position.set(64, 10);
     const rd = makeText('每局免费施法 1 次 · 点看详情', 12.5, 0xa8c8c0);
-    rd.position.set(60, 36);
+    rd.position.set(64, 34);
     relRow.addChild(rt, rd);
 
     const hitArea = new Graphics();
-    hitArea.rect(0, 0, lw - 114, 72).fill({ color: 0xffffff, alpha: 0.001 });
+    hitArea.rect(0, 0, lw - 114, 68).fill({ color: 0xffffff, alpha: 0.001 });
     hitArea.eventMode = 'static';
     hitArea.cursor = 'pointer';
     hitArea.on('pointerup', () => {
@@ -702,7 +723,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
 
     const sRel = createButton({
       w: 82,
-      h: 36,
+      h: 34,
       label: `售 +${sellValue(rel.cost)}`,
       accent: 0xb87e3b,
       fontSize: 13,
@@ -714,17 +735,17 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
         host.rebuild();
       },
     });
-    sRel.position.set(lw - 112, 18);
+    sRel.position.set(lw - 112, 17);
     relRow.addChild(sRel);
   } else {
     const et = makeText('法器位空闲 · 装备后每局施法 1 次', 14, 0x7b8f96);
     et.anchor.set(0.5);
-    et.position.set((lw - 24) * 0.5, 36);
+    et.position.set((lw - 24) * 0.5, 34);
     relRow.addChild(et);
   }
   layer.addChild(relRow);
 
-  // 底部回春丹行（暂不展示未教学的符箓淬炼按钮，等角色与技能体系完善后再统一引入）
+  // 底部回春丹行
   const hY = ly + lh - 86;
   const hg = new Graphics();
   drawStonePanel(hg, lx + 12, hY, lw - 24, 74, { fill: 0x0e2426, border: 0x448a72, rivets: false });
@@ -745,7 +766,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     h: 40,
     label: shop.healedThisShop ? '已购' : run.hpHalf >= run.maxHpHalf ? '满血' : `${healCost(run)}`,
     icon: !shop.healedThisShop && run.hpHalf < run.maxHpHalf ? host.textures.bagua.coin : undefined,
-    iconSize: 15,
+    iconSize: 21,
     disabled: shop.healedThisShop || run.hpHalf >= run.maxHpHalf || run.coins < healCost(run),
     accent: PALETTE.jade,
     fontSize: 14,
@@ -787,9 +808,9 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   lampR.position.set(s1Head.x + s1Head.width * 0.5 + 24, ly + 15);
   layer.addChild(s1Head, lampL, lampR);
 
-  // 4 列符箓货架（前 3 格默认开放，第 4 格 15 点永久解锁）
+  // 4 列符箓货架（左超大竖符 + 右精简必要信息与短简介，点击进入二级详情菜单）
   const cTop = ly + 36;
-  const cH = 266;
+  const cH = 274;
   const cGap = 12;
   const cW = (rw - cGap * 3) / 4;
   for (let idx = 0; idx < 4; idx++) {
@@ -803,21 +824,21 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       const lk = new Sprite(host.textures.bagua.lock);
       lk.anchor.set(0.5);
       lk.scale.set(1.55);
-      lk.position.set(cx + cW * 0.5, cTop + 78);
+      lk.position.set(cx + cW * 0.5, cTop + 82);
       layer.addChild(lk);
 
       const hint = makeText('秘符封槽\n永久扩充至 4 格符架\n提高重逢升品与稀世机遇', 13.5, PALETTE.textMuted, { align: 'center' });
       hint.anchor.set(0.5, 0);
-      hint.position.set(cx + cW * 0.5, cTop + 124);
+      hint.position.set(cx + cW * 0.5, cTop + 128);
       layer.addChild(hint);
 
       if (unlockCost !== null) {
         const ub = createButton({
           w: cW - 24,
-          h: 44,
+          h: 42,
           label: `${unlockCost} 解锁`,
           icon: host.textures.bagua.coin,
-          iconSize: 15,
+          iconSize: 22,
           disabled: run.coins < unlockCost,
           gold: run.coins >= unlockCost,
           fontSize: 15,
@@ -828,7 +849,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
             host.rebuild();
           },
         });
-        ub.position.set(cx + 12, cTop + cH - 56);
+        ub.position.set(cx + 12, cTop + cH - 54);
         layer.addChild(ub);
       }
       continue;
@@ -849,51 +870,74 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       fill: offer.sold ? 0x12191f : vis.fill,
       border: offer.sold ? 0x35434b : vis.border,
     });
-    if ((isDirectPseudo || isGambleAscend) && !offer.sold && def.tier === 2) {
-      g.rect(4, 4, cW - 8, cH - 8).stroke({ color: 0xffd269, width: 1, alpha: 0.45 });
+    if ((isDirectPseudo || isGambleAscend) && !offer.sold) {
+      g.ellipse(60, 108, 48, 84).fill({ color: vis.border, alpha: 0.14 });
+      if (def.tier === 2) {
+        g.rect(4, 4, cW - 8, cH - 8).stroke({ color: 0xffd269, width: 1, alpha: 0.45 });
+      }
     }
     card.addChild(g);
 
+    // 左侧：超大高清竖符本体（无多余内框，直接悬浮展示）
     const sp = new Sprite(host.textures.charms[offer.id]);
     sp.anchor.set(0.5);
-    sp.scale.set(1.42);
-    sp.position.set(36, 56);
+    fitSprite(sp, 98, 184);
+    sp.position.set(58, 106);
     sp.alpha = offer.sold ? 0.25 : 1;
     card.addChild(sp);
+    if (def.tier === 2 && !offer.sold) {
+      attachImmortalSheen(card, sp, { pseudoGod: isDirectPseudo || isGambleAscend, phaseOffset: idx * 0.75 });
+    }
 
-    const stTag = offer.sticker === 'eternal' ? '[心魔]' : offer.sticker === 'fleeting' ? '[易逝]' : '';
-    const nm = makeText(`${def.name}${stTag}`, 19, offer.sold ? 0x778991 : vis.title, { bold: true });
-    nm.position.set(68, 14);
-    card.addChild(nm);
+    // 右侧：必要信息（品阶/状态徽标 + 符名 + 一句话核心简介 + 详情入口）
+    const infoX = 114;
+    const infoW = cW - infoX - 10;
 
-    // 顶部右上角小徽标（稀世伪阶 / 摇骰升阶）
     if ((isDirectPseudo || isGambleAscend) && !offer.sold) {
       const tagLabel = isDirectPseudo ? `稀世·${targetPseudoName}` : `摇骰升${targetPseudoName}`;
       const pill = makeText(tagLabel, 11.5, vis.badgeTxt, { bold: true });
-      const pw = Math.ceil(pill.width) + 12;
+      const pw = Math.min(infoW, Math.ceil(pill.width) + 12);
       const bg = new Graphics();
-      bg.rect(cW - pw - 10, 14, pw, 20).fill({ color: vis.badgeBg });
-      bg.rect(cW - pw - 10, 14, pw, 20).stroke({ color: vis.border, width: 1 });
-      pill.position.set(cW - pw - 4, 17);
+      bg.rect(infoX, 14, pw, 20).fill({ color: vis.badgeBg });
+      bg.rect(infoX, 14, pw, 20).stroke({ color: vis.border, width: 1 });
+      pill.position.set(infoX + 6, 17);
       card.addChild(bg, pill);
+    } else {
+      const gTag = makeText(`◆ ${GRADES[def.tier]}符箓`, 12, offer.sold ? 0x677982 : vis.title, { bold: true });
+      gTag.position.set(infoX, 16);
+      card.addChild(gTag);
     }
 
-    const subText = isDirectPseudo
-      ? (ownedBase ? `${targetPseudoName}成品 · 买即稳升` : `${targetPseudoName}成品 · 2倍直购`)
-      : isGambleAscend
-        ? `凑3颗【${targetEl}】· 摇骰升${targetPseudoName}`
-        : `${GRADES[def.tier]}符箓 · 点看详情`;
-    const sub = makeText(subText, 12, isDirectPseudo || isGambleAscend ? vis.title : 0xdad4b5);
-    sub.position.set(68, 42);
+    const stTag = offer.sticker === 'eternal' ? '[心魔]' : offer.sticker === 'fleeting' ? '[易逝]' : '';
+    const nm = makeText(`${def.name}${stTag}`, stTag ? 16.5 : 19.5, offer.sold ? 0x778991 : vis.title, { bold: true, wordWrapWidth: infoW });
+    nm.position.set(infoX, 40);
+    card.addChild(nm);
 
-    const shownDesc = charmDisplayDesc(offer.id, isDirectPseudo || isGambleAscend);
-    const ds = makeText(shownDesc, 13.5, PALETTE.textCream, { wordWrapWidth: cW - 24 });
-    ds.position.set(12, 102);
-    card.addChild(sub, ds);
+    let descTopY = 72;
+    if (isGambleAscend && !offer.sold) {
+      const sub = makeText(`凑3颗【${targetEl}】升阶`, 12.5, ELEM_COLORS[targetEl].gem, { bold: true, wordWrapWidth: infoW });
+      sub.position.set(infoX, 70);
+      card.addChild(sub);
+      descTopY = 92;
+    } else if (isDirectPseudo && !offer.sold) {
+      const sub = makeText(ownedBase ? '买即稳升伪阶' : '2倍直购伪阶', 12, vis.title, { bold: true, wordWrapWidth: infoW });
+      sub.position.set(infoX, 70);
+      card.addChild(sub);
+      descTopY = 92;
+    }
 
-    // 点击卡片弹出大字详情 + 真实素色/彩色像素骰面演示！
+    const briefStr = shopCharmBrief(offer.id, isDirectPseudo || isGambleAscend);
+    const ds = makeText(briefStr, 13.5, offer.sold ? 0x6e8088 : PALETTE.textCream, { wordWrapWidth: infoW });
+    ds.position.set(infoX, descTopY);
+    card.addChild(ds);
+
+    const tap = makeText('点看详情 ▸', 11.5, 0x8fb8b2);
+    tap.position.set(infoX, cH - 78);
+    card.addChild(tap);
+
+    // 点击卡片弹出二级详情菜单（完整规则 + 真实像素骰面演示 + 快捷操作）
     const clickZone = new Graphics();
-    clickZone.rect(0, 0, cW, cH - 60).fill({ color: 0xffffff, alpha: 0.001 });
+    clickZone.rect(0, 0, cW, cH - 58).fill({ color: 0xffffff, alpha: 0.001 });
     clickZone.eventMode = 'static';
     clickZone.cursor = 'pointer';
     clickZone.on('pointerup', () => {
@@ -923,10 +967,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
 
     const buyB = createButton({
       w: cW - 24,
-      h: 44,
+      h: 42,
       label: btnLabel,
       icon: offer.sold ? undefined : host.textures.bagua.coin,
-      iconSize: 15,
+      iconSize: 22,
       disabled: offer.sold || !canAffordCharm,
       gold: !offer.sold && canAffordCharm && !isGambleAscend,
       accent: isGambleAscend ? vis.border : isDirectPseudo ? vis.border : undefined,
@@ -953,19 +997,19 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
         }
       },
     });
-    buyB.position.set(12, cH - 56);
+    buyB.position.set(12, cH - 54);
     card.addChild(buyB);
     layer.addChild(card);
   }
 
-  // 右下：5 格奇珍货架
-  const s2Y = cTop + cH + 18;
-  const s2Head = makeText(`奇珍货架 · 悟道卷与法器混池（已开 ${run.shopSlots} / 5 槽 · 点击卡片看技能演示）`, 17, 0xf0c678, { bold: true });
+  // 右下：5 格奇珍货架（超大原画悬浮主角 + 极简去框简介，点击进二级详情菜单）
+  const s2Y = cTop + cH + 14;
+  const s2Head = makeText(`奇珍货架 · 悟道卷与法器混池（已开 ${run.shopSlots} / 5 槽 · 点击卡片看详情）`, 16.5, 0xf0c678, { bold: true });
   s2Head.anchor.set(0.5, 0);
   s2Head.position.set(rx + rw * 0.5, s2Y);
   layer.addChild(s2Head);
 
-  const wTop = s2Y + 32;
+  const wTop = s2Y + 30;
   const wH = ly + lh - wTop;
   const wGap = 12;
   const wCardW = (rw - wGap * 4) / 5;
@@ -992,10 +1036,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       if (unlockCost !== null) {
         const ub = createButton({
           w: wCardW - 22,
-          h: 42,
+          h: 40,
           label: `${unlockCost} 解锁`,
           icon: host.textures.bagua.coin,
-          iconSize: 15,
+          iconSize: 22,
           disabled: run.coins < unlockCost,
           fontSize: 15,
           onClick: () => {
@@ -1005,7 +1049,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
             host.rebuild();
           },
         });
-        ub.position.set(wx + 11, wTop + wH - 56);
+        ub.position.set(wx + 11, wTop + wH - 52);
         layer.addChild(ub);
       }
       continue;
@@ -1022,99 +1066,63 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     drawStonePanel(g, 0, 0, wCardW, wH, { fill: 0x151f26, border: cur.sold ? 0x34424a : col });
     card.addChild(g);
 
+    // 上半区：超大法器 / 悟道卷本体直接悬浮，无多余小框
     const sp = new Sprite(isScroll ? host.textures.scrolls[cur.id] : host.textures.relics[cur.id]);
     sp.anchor.set(0.5);
-    sp.scale.set(1.55);
-    sp.position.set(wCardW * 0.5, 42);
+    if (isScroll) fitSprite(sp, 158, 128);
+    else fitSprite(sp, 126, 126);
+    sp.position.set(wCardW * 0.5, 76);
     sp.alpha = cur.sold ? 0.28 : 1;
     card.addChild(sp);
+    if (!isScroll && rel!.tier === 2 && !cur.sold) {
+      attachImmortalSheen(card, sp, { phaseOffset: idx * 0.8 + 0.4 });
+    }
 
     const scrollLv = isScroll ? (run.levels[sc!.id] || 0) : 0;
     const nmText = isScroll
       ? (scrollLv > 0 ? `${sc!.name} Lv.${scrollLv}` : sc!.name)
       : rel!.name;
-    const nm = makeText(nmText, scrollLv > 0 ? 17 : 18, col, { bold: true });
+    const nm = makeText(nmText, scrollLv > 0 ? 17 : 18.5, cur.sold ? 0x6f818a : col, { bold: true });
     nm.anchor.set(0.5, 0);
-    nm.position.set(wCardW * 0.5, 76);
-    const subTag = makeText(
-      isScroll
-        ? (scrollLv > 0 ? `已强化 Lv.${scrollLv} · 永久生效` : '悟道卷 · 永久升级')
-        : `${GRADES[rel!.tier]}法器`,
-      12.5,
-      isScroll && scrollLv > 0 ? 0x7ef0be : PALETTE.textMuted,
-    );
-    subTag.anchor.set(0.5, 0);
-    subTag.position.set(wCardW * 0.5, 100);
-    card.addChild(nm, subTag);
+    nm.position.set(wCardW * 0.5, 148);
+    card.addChild(nm);
 
     if (isScroll) {
       const entries = Object.entries(sc!.boost);
-      const briefG = new Graphics();
-      briefG.rect(10, 124, wCardW - 20, 96).fill({ color: 0x0e1820 });
-      briefG.rect(10, 124, wCardW - 20, 96).stroke({ color: scrollLv > 0 ? 0x3b8c74 : 0x2b4752, width: 1.5 });
-      card.addChild(briefG);
+      const targetNames = entries.map(([k]) => (k === '属性三带二' ? '属三带二' : k)).join(' / ');
+      const [firstC, firstM] = entries[0][1];
+      const maxC = Math.max(...entries.map(([, [c]]) => c));
+      const maxM = Math.max(...entries.map(([, [, m]]) => m));
+      const deltaStr = firstC === maxC && firstM === maxM
+        ? `永久 +${firstC}点 +${firstM}倍`
+        : `永久 +${firstC}~${maxC}点 +${firstM}~${maxM}倍`;
 
-      if (entries.length === 1) {
-        const [k, [dc, dm]] = entries[0];
-        const live = getHandLiveStats(k, run);
-        const nextText = live.isElem
-          ? `+${live.score + dc}/+${live.mult + dm}`
-          : `${live.score + dc}×${live.mult + dm}`;
-        const l1 = makeText(`${k}  现 ${live.text}`, 14, scrollLv > 0 ? 0x7ef0be : PALETTE.goldBright, { bold: true });
-        l1.anchor.set(0.5, 0);
-        l1.position.set(wCardW * 0.5, 134);
-        const l2 = makeText(`升级 +${dc}点 +${dm}倍`, 13.5, 0xe7f3ec);
-        l2.anchor.set(0.5, 0);
-        l2.position.set(wCardW * 0.5, 162);
-        const l3 = makeText(`升后 → ${nextText}`, 13, 0xffe29c, { bold: true });
-        l3.anchor.set(0.5, 0);
-        l3.position.set(wCardW * 0.5, 190);
-        card.addChild(l1, l2, l3);
-      } else {
-        const rowStep = entries.length === 2 ? 42 : 29;
-        const startY = entries.length === 2 ? 136 : 131;
-        entries.forEach(([k, [dc, dm]], ei) => {
-          const live = getHandLiveStats(k, run);
-          const shortK = k === '属性三带二' ? '属三带二' : k;
-          const line = makeText(`${shortK} ${live.text}`, 12.5, scrollLv > 0 ? 0x7ef0be : 0xe7f3ec, { bold: true });
-          line.position.set(16, startY + ei * rowStep);
-          const add = makeText(`+${dc}/+${dm}`, 12, PALETTE.goldBright, { bold: true });
-          add.anchor.set(1, 0);
-          add.position.set(wCardW - 16, startY + ei * rowStep);
-          card.addChild(line, add);
-        });
-      }
-
-      const tap = makeText('点击看牌型示例', 12, 0xa8cac6);
-      tap.anchor.set(0.5, 0);
-      tap.position.set(wCardW * 0.5, wH - 82);
-      card.addChild(tap);
+      const l1 = makeText(targetNames, 13.5, cur.sold ? 0x6a7c84 : PALETTE.textCream, { bold: true, align: 'center', wordWrapWidth: wCardW - 18 });
+      l1.anchor.set(0.5, 0);
+      l1.position.set(wCardW * 0.5, 176);
+      const l2 = makeText(deltaStr, 12.5, scrollLv > 0 ? 0x7ef0be : PALETTE.goldBright, { bold: true });
+      l2.anchor.set(0.5, 0);
+      l2.position.set(wCardW * 0.5, 198);
+      card.addChild(l1, l2);
     } else {
       const spSpec = rel!.refineSpec;
-      const sampleN = Array.isArray(spSpec.n) ? spSpec.n[0] : spSpec.n;
-      const refTag = spSpec.chooseN ? (spSpec.chooseN.length === 2 ? '3/4点' : '1~6点') : `${sampleN}点`;
-      const briefG = new Graphics();
-      briefG.rect(10, 126, wCardW - 20, 94).fill({ color: 0x0e1820 });
-      briefG.rect(10, 126, wCardW - 20, 94).stroke({ color: 0x2b4752, width: 1.5 });
-      card.addChild(briefG);
-
-      const b1 = makeText('装备  每局施法 1 次', 13, PALETTE.textCream, { bold: true });
-      b1.position.set(14, 136);
-      const b2 = makeText('炼化', 13, col, { bold: true });
-      b2.position.set(14, 174);
-      const mini = makeMiniDie(host.textures, '火', sampleN, { size: 28, mark: spSpec.mark });
-      mini.position.set(46, 166);
-      const b3 = makeText(`${refTag}【${spSpec.mark}】`, 12.5, PALETTE.textCream, { bold: true });
-      b3.position.set(84, 174);
-      const tap = makeText('点击查看技能详情', 12, 0xa8cac6);
-      tap.anchor.set(0.5, 0);
-      tap.position.set(wCardW * 0.5, wH - 82);
-      card.addChild(b1, b2, mini, b3, tap);
+      const b1 = makeText(shopRelicBrief(rel!.id), 13.5, cur.sold ? 0x6a7c84 : PALETTE.textCream, { bold: true, align: 'center', wordWrapWidth: wCardW - 16 });
+      b1.anchor.set(0.5, 0);
+      b1.position.set(wCardW * 0.5, 176);
+      const b2 = makeText(`${GRADES[rel!.tier]}法器 · 炼【${spSpec.mark}】灵骰`, 12, col);
+      b2.anchor.set(0.5, 0);
+      b2.position.set(wCardW * 0.5, 200);
+      card.addChild(b1, b2);
     }
 
-    // 点击卡片区打开大字详情 + 真实像素骰面演示
+    const tap = makeText('点看详情 ▸', 11.5, 0x8fb8b2);
+    tap.anchor.set(0.5, 0);
+    tap.position.set(wCardW * 0.5, wH - 76);
+    card.addChild(tap);
+
+    // 点击卡片区打开二级详情菜单（完整说明 + 真实像素骰面演示）
     const hitZone = new Graphics();
-    hitZone.rect(0, 0, wCardW, wH - 60).fill({ color: 0xffffff, alpha: 0.001 });
+    hitZone.rect(0, 0, wCardW, wH - 56).fill({ color: 0xffffff, alpha: 0.001 });
     hitZone.eventMode = 'static';
     hitZone.cursor = 'pointer';
     hitZone.on('pointerup', () => {
@@ -1128,10 +1136,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     if (isScroll) {
       const b1 = createButton({
         w: wCardW - 20,
-        h: 42,
+        h: 40,
         label: cur.sold ? '已售出' : `${sc!.cost} 悟道`,
         icon: cur.sold ? undefined : host.textures.bagua.coin,
-        iconSize: 15,
+        iconSize: 21,
         disabled: cur.sold || run.coins < sc!.cost,
         fontSize: 14,
         rivets: false,
@@ -1142,7 +1150,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
           host.rebuild();
         },
       });
-      b1.position.set(10, wH - 54);
+      b1.position.set(10, wH - 52);
       card.addChild(b1);
     } else {
       const bw = (wCardW - 26) * 0.5;
@@ -1150,7 +1158,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       const eqCost = Math.max(0, rel!.cost - oldRef);
       const bEq = createButton({
         w: bw,
-        h: 42,
+        h: 40,
         label: cur.sold ? '已售' : `${eqCost} ${run.bag !== null ? '换' : '装'}`,
         disabled: cur.sold || run.bag === rel!.id || run.coins < eqCost,
         fontSize: 13,
@@ -1162,11 +1170,11 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
           host.rebuild();
         },
       });
-      bEq.position.set(10, wH - 54);
+      bEq.position.set(10, wH - 52);
 
       const bRef = createButton({
         w: bw,
-        h: 42,
+        h: 40,
         label: cur.sold ? '—' : `${rel!.cost} 炼`,
         disabled: cur.sold || run.coins < rel!.cost,
         accent: PALETTE.jade,
@@ -1180,10 +1188,51 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
           host.rebuild();
         },
       });
-      bRef.position.set(16 + bw, wH - 54);
+      bRef.position.set(16 + bw, wH - 52);
       card.addChild(bEq, bRef);
     }
     layer.addChild(card);
+  }
+}
+
+/** 黑市符箓精炼短简介（主货架仅展示核心，详情见二级菜单） */
+function shopCharmBrief(id: number, ascended: boolean): string {
+  switch (id) {
+    case 0: return ascended ? '一对/两对\n+30~45点 +2~3倍' : '一对/两对\n+20~30点 +1~2倍';
+    case 1: return ascended ? '三同/三带二 +4倍\n四五同点 +7倍' : '三同/三带二 +3倍\n四五同点 +5倍';
+    case 2: return ascended ? '五行齐全时\n+45点 +4倍' : '五行齐全时\n+30点 +3倍';
+    case 3: return ascended ? '每局重摇次数\n额外 +2 次' : '每局重摇次数\n额外 +1 次';
+    case 4: return ascended ? '顺子+45点+5倍\n复合五行 ×1.55' : '顺子+30点+4倍\n复合五行 ×1.4';
+    case 5: return ascended ? '3/4/5 同五行\n阶梯大幅加点倍' : '3/4/5 同五行\n阶梯加点加倍';
+    case 6: return ascended ? '剩余3存骰有对\n本手倍率 ×1.6' : '剩余3存骰有对\n本手倍率 ×1.4';
+    case 7: return ascended ? '连打必杀叠独立\n倍率（上限×2.25）' : '连打必杀叠独立\n倍率（上限×2）';
+    case 8: return ascended ? '5异点即算顺子\n顺子倍率 ×2.35' : '5异点即算顺子\n顺子倍率 ×2';
+    case 9: return ascended ? '触发复合牌型\n总倍率 ×1.75' : '触发复合牌型\n总倍率 ×1.5';
+    case 10: return ascended ? '计分骰每含5/6\n+25点 +1倍' : '计分骰每含5/6\n+15点 +1倍';
+    case 11: return ascended ? '每10持币 +2倍\n最高 +14倍率' : '每10持币 +2倍\n最高 +10倍率';
+    case 12: return ascended ? '打两对永久叠倍\n额外再 +4倍' : '打两对永久叠倍\n他牌型叠层减半';
+    case 13: return ascended ? '5骰全奇或全偶\n+70点 +11倍' : '5骰全奇或全偶\n+50点 +8倍';
+    case 14: return ascended ? '属三带二/四五同\n总倍率 ×1.7' : '属三带二/四五同\n总倍率 ×1.5';
+    case 15: return ascended ? '三带二 ×1.7\n四五同点 ×2.3' : '三带二 ×1.5\n四五同点 ×2';
+    case 16: return ascended ? '两对按三带二算\n再 ×1.25倍率' : '两对直接按\n三带二结算';
+    case 17: return ascended ? '同五行升档结算\n五同属性 ×1.8' : '同五行升档结算\n五同属性 ×1.5';
+    case 18: return ascended ? '全局气运 +2\n大幅提升机缘' : '全局气运 +1\n提升正向机缘';
+    case 19: return ascended ? '1/3 触发天雷绝杀\n总倍率 ×3.6' : '1/3 触发天雷绝杀\n总倍率 ×3';
+    case 20: return ascended ? '抗性+40% 反赚\n满血 +35点+3倍' : '抗性+30% 反赚\n满血 +25点+2倍';
+    default: return CHARMS[id]?.desc.slice(0, 18) ?? '';
+  }
+}
+
+/** 黑市法器精炼短简介 */
+function shopRelicBrief(id: number): string {
+  switch (id) {
+    case 0: return '复制点数 · 附【玄】';
+    case 1: return '翻转1~3骰 · 【强术】';
+    case 2: return '交换2骰点数 · 【术】';
+    case 3: return '单骰点数 ±1 · 【术】';
+    case 4: return '改1~2骰五行 · 【术】';
+    case 5: return '前2骰五行点数归元';
+    default: return '每局施法 / 炼化灵骰';
   }
 }
 
@@ -1249,9 +1298,10 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
 
     const sp = new Sprite(host.textures.charms[cid]);
     sp.anchor.set(0.5);
-    sp.scale.set(2.0);
-    sp.position.set(mx + 96, my + 152);
+    fitSprite(sp, 86, 148);
+    sp.position.set(mx + 92, my + 152);
     layer.addChild(sp);
+    if (def.tier === 2) attachImmortalSheen(layer, sp, { pseudoGod: showAscended });
 
     const infoHead = isGambleAscend
       ? `同名重逢升阶：${GRADES[def.tier]} → ${PSEUDO_GRADES[def.tier]} · 消耗 ${offer!.price} 点（失败不退点）`
@@ -1407,8 +1457,8 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
 
     const sp = new Sprite(host.textures.scrolls[sc.id]);
     sp.anchor.set(0.5);
-    sp.scale.set(2.5);
-    sp.position.set(mx + 96, my + 152);
+    fitSprite(sp, 118, 102);
+    sp.position.set(mx + 96, my + 144);
     layer.addChild(sp);
 
     const g1 = makeText(`悟道卷 · 消耗品 · ${sc.cost} 点（当前强化等级 Lv.${lv}）`, 17, 0x79efb6, { bold: true });
@@ -1473,9 +1523,10 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
 
     const sp = new Sprite(host.textures.relics[rel.id]);
     sp.anchor.set(0.5);
-    sp.scale.set(2.4);
-    sp.position.set(mx + 88, my + 132);
+    fitSprite(sp, 98, 98);
+    sp.position.set(mx + 88, my + 130);
     layer.addChild(sp);
+    if (rel.tier === 2) attachImmortalSheen(layer, sp);
 
     const g1 = makeText(`${GRADES[rel.tier]}法器 · ${rel.cost} 点（回收 +${sellValue(rel.cost)} 点）`, 17, PALETTE.goldBright, { bold: true });
     g1.position.set(mx + 150, my + 90);
@@ -1829,17 +1880,17 @@ function buildBossAffixVisual(
     }
     case 'coin_thief': {
       const c1 = new Sprite(textures.bagua.coin);
-      c1.scale.set(1.45);
-      c1.position.set(22, cy - 26);
+      fitSprite(c1, 36, 36);
+      c1.position.set(16, cy - 30);
       const t1 = makeText('-2', 20, 0xff7c6e, { bold: true });
       t1.position.set(56, cy - 24);
       const ar = makeText('击杀➔', 14, PALETTE.goldBright, { bold: true });
       ar.position.set(92, cy - 20);
       const c2 = new Sprite(textures.bagua.coin);
-      c2.scale.set(1.45);
-      c2.position.set(144, cy - 26);
+      fitSprite(c2, 36, 36);
+      c2.position.set(140, cy - 30);
       const t2 = makeText('×2', 20, PALETTE.jade, { bold: true });
-      t2.position.set(178, cy - 24);
+      t2.position.set(182, cy - 24);
       const cap = makeText('反击劫走 2 点 · 击杀双倍吐回！', 12.5, 0xffe29c, { bold: true });
       cap.anchor.set(0.5, 0);
       cap.position.set(boxW * 0.5, boxH - 24);
@@ -1850,7 +1901,7 @@ function buildBossAffixVisual(
       [0, 4, 9].forEach((cid, i) => {
         const sp = new Sprite(textures.charms[cid]);
         sp.anchor.set(0.5);
-        sp.scale.set(1.0);
+        fitSprite(sp, 34, 62);
         sp.position.set(44 + i * 68, cy - 10);
         if (i === 2) sp.alpha = 0.35;
         c.addChild(sp);
@@ -2326,7 +2377,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
         drawStonePanel(g, mx + 26, y, colW, 84, { fill: 0x111b22, border: 0x425864, rivets: false });
         layer.addChild(g);
         const sp = new Sprite(host.textures.charms[cid]);
-        sp.anchor.set(0.5); sp.scale.set(1.05); sp.position.set(mx + 58, y + 42);
+        sp.anchor.set(0.5); fitSprite(sp, 40, 72); sp.position.set(mx + 58, y + 42);
         const nm = makeText(`${def.name}（可售 +${sellValue(def.cost)} 点）`, 17, PALETTE.goldBright, { bold: true });
         nm.position.set(mx + 92, y + 12);
         const ds = makeText(def.desc, 14, PALETTE.textCream, { wordWrapWidth: colW - 84 });
@@ -2345,7 +2396,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
     layer.addChild(rg);
     if (rel) {
       const rsp = new Sprite(host.textures.relics[rel.id]);
-      rsp.anchor.set(0.5); rsp.scale.set(1.5); rsp.position.set(mx + 64, ry + 84);
+      rsp.anchor.set(0.5); fitSprite(rsp, 64, 64); rsp.position.set(mx + 64, ry + 84);
       const r1 = makeText(`${rel.name}（${GRADES[rel.tier]} · 可售 +${sellValue(rel.cost)} 点）`, 17, PALETTE.goldBright, { bold: true });
       r1.position.set(mx + 104, ry + 48);
       const r2 = makeText(`每局免费施法 1 次：${rel.spell}`, 14.5, PALETTE.textCream, { wordWrapWidth: colW - 96 });
@@ -2372,7 +2423,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
       drawStonePanel(g, rx, y, colW, 72, { fill: 0x111b22, border: lv > 0 ? PALETTE.jade : 0x3b4f5a, rivets: false });
       layer.addChild(g);
       const ssp = new Sprite(host.textures.scrolls[sc.id]);
-      ssp.anchor.set(0.5); ssp.scale.set(1.4); ssp.position.set(rx + 36, y + 36);
+      ssp.anchor.set(0.5); fitSprite(ssp, 60, 52); ssp.position.set(rx + 38, y + 36);
       const sn = makeText(lv > 0 ? `${sc.name}  Lv.${lv}` : `${sc.name}  未强化`, 17, lv > 0 ? PALETTE.jade : PALETTE.goldBright, { bold: true });
       sn.position.set(rx + 72, y + 12);
       const sd = makeText(sc.summary, 14, PALETTE.textCream, { wordWrapWidth: colW - 90 });
@@ -2568,20 +2619,20 @@ function buildTutorialModal(layer: Container, host: TutorialModalHost): void {
     const b1 = drawTutBox(innerX, bw, '符箓（最多 3 张）', '叠加基础点、倍率\n或独立 ×1.5 / ×2 乘算');
     [0, 9, 15].forEach((cid, i) => {
       const sp = new Sprite(host.textures.charms[cid]);
-      sp.anchor.set(0.5); sp.scale.set(1.45); sp.position.set(bw * 0.5 - 76 + i * 76, 114);
+      sp.anchor.set(0.5); fitSprite(sp, 58, 102); sp.position.set(bw * 0.5 - 76 + i * 76, 114);
       b1.addChild(sp);
     });
 
     const b2 = drawTutBox(innerX + bw + 16, bw, '悟道卷', '即买即永久升级牌型\n不占用任何槽位');
     [0, 3].forEach((sid, i) => {
       const sp = new Sprite(host.textures.scrolls[sid]);
-      sp.anchor.set(0.5); sp.scale.set(2.2); sp.position.set(bw * 0.5 - 46 + i * 92, 114);
+      sp.anchor.set(0.5); fitSprite(sp, 86, 74); sp.position.set(bw * 0.5 - 48 + i * 96, 114);
       b2.addChild(sp);
     });
 
     const b3 = drawTutBox(innerX + (bw + 16) * 2, bw, '法器二选一', '装备每局免费施法 1 次\n或炼化为永久灵骰入池');
     const gem = new Sprite(host.textures.relics[1]);
-    gem.anchor.set(0.5); gem.scale.set(2.1); gem.position.set(bw * 0.5 - 64, 114);
+    gem.anchor.set(0.5); fitSprite(gem, 76, 76); gem.position.set(bw * 0.5 - 64, 114);
     const ar = makeText('→', 26, PALETTE.goldBright, { bold: true });
     ar.anchor.set(0.5); ar.position.set(bw * 0.5, 114);
     const sd = makeMiniDie(host.textures, '金', 6, { size: 54, mark: '仙' });
@@ -2706,8 +2757,9 @@ function buildCharmInspectModal(layer: Container, host: ModalHost): void {
   layer.addChild(head);
 
   const sp = new Sprite(host.textures.charms[cid]);
-  sp.anchor.set(0.5); sp.scale.set(1.9); sp.position.set(mx + 88, my + 148);
+  sp.anchor.set(0.5); fitSprite(sp, 84, 144); sp.position.set(mx + 86, my + 148);
   layer.addChild(sp);
+  if (def.tier === 2) attachImmortalSheen(layer, sp, { pseudoGod: asc });
 
   const gLbl = makeText(`${gradeTag}符箓 · 回收 +${refund} 点`, 16, vis.title, { bold: true });
   gLbl.position.set(mx + 156, my + 90);
@@ -2791,8 +2843,9 @@ function buildBagInspectModal(layer: Container, host: ModalHost): void {
   layer.addChild(head);
 
   const sp = new Sprite(host.textures.relics[rel.id]);
-  sp.anchor.set(0.5); sp.scale.set(2.3); sp.position.set(mx + 86, my + 148);
+  sp.anchor.set(0.5); fitSprite(sp, 92, 92); sp.position.set(mx + 86, my + 148);
   layer.addChild(sp);
+  if (rel.tier === 2) attachImmortalSheen(layer, sp);
 
   const gLbl = makeText(`${GRADES[rel.tier]}法器 · 每局免费施法 1 次（仅本轮生效）`, 16, PALETTE.jade, { bold: true });
   gLbl.position.set(mx + 154, my + 86);
@@ -2950,7 +3003,7 @@ function buildLowPoolModal(layer: Container, host: ModalHost): void {
       h: 46,
       label: '全部重洗 · 2 点',
       icon: host.textures.bagua.coin,
-      iconSize: 16,
+      iconSize: 22,
       fontSize: 15.5,
       onClick: () => {
         host.setModal('wash_confirm');
@@ -3182,39 +3235,57 @@ function buildResultModal(layer: Container, host: ModalHost): void {
   const hpW = 290;
   const hpX = heroCx - hpW * 0.5;
   const hpLbl = makeText('剩余气血', 15, 0x9fb5be, { bold: true });
-  hpLbl.position.set(hpX, 560);
+  hpLbl.position.set(hpX, 550);
   const hpVal = makeText(`${fmtHp(postHpHalf)} / ${fmtHp(run.maxHpHalf)}`, 19, won ? 0x7df2c3 : 0xff857a, { bold: true });
   hpVal.anchor.set(1, 0);
-  hpVal.position.set(hpX + hpW, 557);
+  hpVal.position.set(hpX + hpW, 547);
   const hpBarG = new Graphics();
-  drawHalfHpBars(hpBarG, hpX, 586, hpW, 16, postHpHalf, run.maxHpHalf, won ? 0x42ca9b : 0xdc4941);
+  drawHalfHpBars(hpBarG, hpX, 576, hpW, 16, postHpHalf, run.maxHpHalf, won ? 0x42ca9b : 0xdc4941);
   layer.addChild(hpLbl, hpVal, hpBarG);
 
-  // 携行法宝实图（直接展示原版符箓卷轴 & 道具骰像素图，与血条保持充足留白，不套灰框）
-  const gearSprites: Array<{ sp: Sprite; label: string; col: number }> = [];
+  // 携行法宝实图（留足上下与横向呼吸间距，绝不压字拥挤，不套灰框）
+  const gearSprites: Array<{ sp: Sprite; label: string; col: number; immortal: boolean; pseudoGod: boolean }> = [];
   for (const cid of run.charms) {
+    const def = CHARMS[cid];
+    const asc = isCharmAscended(run, cid);
     const sp = new Sprite(host.textures.charms[cid]);
     sp.anchor.set(0.5);
-    sp.scale.set(1.0);
-    gearSprites.push({ sp, label: CHARMS[cid]?.name.slice(0, 2) ?? '', col: 0xedd6a4 });
+    fitSprite(sp, 40, 72);
+    gearSprites.push({
+      sp,
+      label: def?.name.slice(0, 2) ?? '',
+      col: def ? charmVisualTheme(def.tier, asc).title : 0xedd6a4,
+      immortal: def?.tier === 2,
+      pseudoGod: def?.tier === 2 && asc,
+    });
   }
   if (run.bag !== null) {
     const rel = RELICS[run.bag];
     const sp = new Sprite(host.textures.relics[rel.id]);
     sp.anchor.set(0.5);
-    sp.scale.set(1.1);
-    gearSprites.push({ sp, label: rel.name, col: 0x8de8c8 });
+    fitSprite(sp, 56, 56);
+    gearSprites.push({
+      sp,
+      label: rel.name,
+      col: [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][rel.tier],
+      immortal: rel.tier === 2,
+      pseudoGod: false,
+    });
   }
   if (gearSprites.length > 0) {
-    const stepG = 76;
+    const stepG = 94;
     const gStartX = heroCx - ((gearSprites.length - 1) * stepG) * 0.5;
     gearSprites.forEach((item, idx) => {
       const gx = gStartX + idx * stepG;
-      item.sp.position.set(gx, 650);
-      const gl = makeText(item.label, 12.5, item.col, { bold: true });
+      item.sp.position.set(gx, 654);
+      layer.addChild(item.sp);
+      if (item.immortal) {
+        attachImmortalSheen(layer, item.sp, { pseudoGod: item.pseudoGod, intensity: 0.95, phaseOffset: idx * 0.9 });
+      }
+      const gl = makeText(item.label, 13.5, item.col, { bold: true });
       gl.anchor.set(0.5, 0);
-      gl.position.set(gx, 682);
-      layer.addChild(item.sp, gl);
+      gl.position.set(gx, 700);
+      layer.addChild(gl);
     });
   }
 
@@ -3344,7 +3415,7 @@ function buildResultModal(layer: Container, host: ModalHost): void {
     rewLbl.position.set(rx, 574);
     const coinSp = new Sprite(host.textures.bagua.coin);
     coinSp.anchor.set(0, 0.5);
-    coinSp.scale.set(1.85);
+    fitSprite(coinSp, 52, 52);
     coinSp.position.set(rx, 630);
     const gainSp = new Sprite(
       getChunkyTexture(`+${totalGained}`, {
@@ -3358,14 +3429,14 @@ function buildResultModal(layer: Container, host: ModalHost): void {
       }),
     );
     gainSp.anchor.set(0, 0.5);
-    gainSp.position.set(rx + 46, 630);
+    gainSp.position.set(rx + 60, 630);
 
     const parts = [
       `过关 +${b.receipt.base}`,
       b.receipt.bonus ? `余血 +${b.receipt.bonus}` : '',
       b.receipt.bossBonus ? `鬼王悬赏 +${b.receipt.bossBonus}` : '',
     ].filter(Boolean).join('   ·   ');
-    const detailX = rx + 46 + gainSp.width + 26;
+    const detailX = rx + 60 + gainSp.width + 24;
     const partLine = makeText(parts, 16, 0xf2e1ba, { bold: true });
     partLine.position.set(detailX, 608);
     const balLine = makeText(`当前余额 ${run.coins} 购买点`, 14.5, 0x9ec4bc);

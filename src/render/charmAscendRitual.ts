@@ -9,7 +9,7 @@ import {
 } from '../core/rules';
 import { STAGE_H, STAGE_W } from './layout';
 import { dieKey, type GameTextures } from './assets';
-import { ELEM_COLORS, PALETTE, createButton, drawStonePanel, makeText } from './theme';
+import { ELEM_COLORS, PALETTE, attachImmortalSheen, createButton, drawStonePanel, fitSprite, makeText } from './theme';
 import { charmVisualTheme } from './modals';
 import { soundEngine } from '../audio/sound';
 
@@ -766,19 +766,32 @@ export class CharmAscendRitualOverlay extends Container {
     // 底层：原品符箓像素卷轴本体（放大展示，干净利落不套卡片方框）
     const baseArt = new Sprite(this.textures.charms[charmId]);
     baseArt.anchor.set(0.5);
-    baseArt.scale.set(4.5);
-    const artW = baseArt.width || 168;
-    const artH = baseArt.height || 240;
+    const artScale = fitSprite(baseArt, 162, 268);
+    const artW = baseArt.width || 152;
+    const artH = baseArt.height || 268;
+
+    // 升阶成功后显现的贴身伪阶底色背板（与对应伪阶卡面底色 1:1 统一：伪紫/伪金/伪神红）
+    const fw = artW + 24;
+    const fh = artH + 24;
+    const upgradeBg = new Graphics();
+    upgradeBg.roundRect(-fw * 0.5, -fh * 0.5, fw, fh, 6).fill({ color: nextVis.fill, alpha: 0.94 });
+    upgradeBg.ellipse(0, 0, fw * 0.42, fh * 0.42).fill({ color: nextVis.border, alpha: 0.22 });
+    upgradeBg.alpha = 0;
+    scrollRoot.addChild(upgradeBg);
+
     scrollRoot.addChild(baseArt);
+    if (def.tier === 2) {
+      attachImmortalSheen(scrollRoot, baseArt, { pseudoGod: succeeded, intensity: 1.08 });
+    }
 
     // 顶层：伪阶染色变色符箓（用源贴图着色叠加 + 自底向上遮罩扫描！）
     const nextArtWrap = new Container();
     const nextArt = new Sprite(this.textures.charms[charmId]);
     nextArt.anchor.set(0.5);
-    nextArt.scale.set(4.5);
+    nextArt.scale.set(artScale);
     const nextTint = new Sprite(this.textures.charms[charmId]);
     nextTint.anchor.set(0.5);
-    nextTint.scale.set(4.5);
+    nextTint.scale.set(artScale);
     nextTint.tint = nextVis.border;
     nextTint.alpha = 0.52;
     nextTint.blendMode = 'add';
@@ -792,10 +805,8 @@ export class CharmAscendRitualOverlay extends Container {
     const scanLine = new Graphics();
     scrollRoot.addChild(scanLine);
 
-    // 升阶成功后显现的贴身伪阶品阶边框（仅紧贴符箓卷轴本身，绝不套笨重大卡）
+    // 升阶成功后显现的贴身伪阶品阶边框（紧贴符箓卷轴本身 + 四角金饰）
     const upgradeFrame = new Graphics();
-    const fw = artW + 24;
-    const fh = artH + 24;
     upgradeFrame.roundRect(-fw * 0.5, -fh * 0.5, fw, fh, 6).stroke({ color: nextVis.border, width: 3.5, alpha: 0.96 });
     upgradeFrame.roundRect(-fw * 0.5 - 4, -fh * 0.5 - 4, fw + 8, fh + 8, 8).stroke({ color: nextVis.border, width: 1.5, alpha: 0.38 });
     if (def.tier === 2) {
@@ -850,14 +861,14 @@ export class CharmAscendRitualOverlay extends Container {
 
       // 找到左侧黑市对应已装符箓槽的精确落点坐标（与 modals.ts buildDualColumnShop 1:1 对齐）
       const slotIdx = Math.max(0, this.engine.run.charms.indexOf(charmId));
-      const dstX = 106;
-      const dstY = 297 + slotIdx * 78;
+      const dstX = 108;
+      const dstY = 389 + slotIdx * 74;
 
       const dimLayer = this.contentLayer.children[0];
       const startX = scrollRoot.x;
       const startY = scrollRoot.y;
       const startSc = scrollRoot.scale.x;
-      const endSc = 0.88 / 4.5; // 精确缩小到黑市左侧槽位图标尺寸
+      const endSc = 58 / Math.max(1, artH); // 精确缩小到黑市左侧槽位图标尺寸
 
       soundEngine.tick(2, succeeded);
 
@@ -946,6 +957,7 @@ export class CharmAscendRitualOverlay extends Container {
     if (instantPreview) {
       if (succeeded) {
         drawSweep(1, 1);
+        upgradeBg.alpha = 1;
         upgradeFrame.alpha = 1;
         nameTxt.style.fill = nextVis.title;
         gradeTxt.text = PSEUDO_GRADES[def.tier];
@@ -995,11 +1007,13 @@ export class CharmAscendRitualOverlay extends Container {
       await animateMs(400, (q) => {
         const sc = q < 0.32 ? lerp(1.0, 1.15, q / 0.32) : lerp(1.15, 1.0, (q - 0.32) / 0.68);
         scrollRoot.scale.set(sc);
+        upgradeBg.alpha = clamp01(q * 2.6);
         upgradeFrame.alpha = clamp01(q * 2.6);
         nextTint.alpha = q < 0.25 ? lerp(0.52, 0.95, q / 0.25) : lerp(0.95, 0.42, (q - 0.25) / 0.75);
         resultPanel.alpha = clamp01(q * 2.2);
         resultPanel.x = rightX + (1 - easeOutQuad(clamp01(q * 1.6))) * 30;
       });
+      upgradeBg.alpha = 1;
       upgradeFrame.alpha = 1;
       resultPanel.alpha = 1;
       resultPanel.x = rightX;

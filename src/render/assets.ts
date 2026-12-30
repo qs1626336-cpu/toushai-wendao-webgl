@@ -5,7 +5,6 @@ import {
   type BaguaTextures,
   buildBaguaTextures,
   buildBlackFlameDiceTextures,
-  buildDetailedIconTexture,
   buildDiceSpinFrames,
   buildDiceToneVariants,
   buildPipGlowTextures,
@@ -140,15 +139,18 @@ export async function loadCoreTextures(
     }
   }
   for (let n = 1; n <= 6; n++) manifest.push([`light_${n}`, `./assets/light/${n}.png`]);
-  for (const u of ['guide', 'menu', 'reset', 'sound-on', 'sound-off']) {
+  for (const u of ['guide', 'menu', 'reset', 'sound-on', 'sound-off', 'coin']) {
     manifest.push([`ui_${u}`, `./assets/ui/${u}.png`]);
   }
+  for (const ch of CHARMS) manifest.push([`charm_${ch.id}`, `./assets/charms/c${ch.id}.png`]);
+  for (let i = 0; i < 6; i++) manifest.push([`relic_${i}`, `./assets/relics/r${i}.png`]);
+  for (let i = 0; i < 6; i++) manifest.push([`scroll_${i}`, `./assets/scrolls/sc${i}.png`]);
 
   const diceKeys: string[] = [];
   for (const el of ELEMENTS) for (let n = 1; n <= 6; n++) diceKeys.push(`${el}-${n}`);
 
   let loaded = 0;
-  const bakeSteps = 6;
+  const bakeSteps = 5;
   const total = manifest.length + 22 + 9 + diceKeys.length + 6 + bakeSteps;
   const bump = () => {
     loaded++;
@@ -159,7 +161,8 @@ export async function loadCoreTextures(
   const pixiPromise = Promise.all(
     manifest.map(async ([key, url]) => {
       const tex = await Assets.load<Texture>(url);
-      tex.source.scaleMode = 'nearest';
+      const isHiResIcon = key.startsWith('charm_') || key.startsWith('relic_') || key.startsWith('scroll_') || key === 'ui_coin';
+      tex.source.scaleMode = isHiResIcon ? 'linear' : 'nearest';
       map[key] = tex;
       bump();
     }),
@@ -217,17 +220,16 @@ export async function loadCoreTextures(
   const lights: Record<number, Texture> = {};
   for (let n = 1; n <= 6; n++) lights[n] = map[`light_${n}`];
 
-  await yieldFrame();
   const charms: Record<number, Texture> = {};
-  for (const ch of CHARMS) charms[ch.id] = buildDetailedIconTexture('seal', ch.id);
+  for (const ch of CHARMS) charms[ch.id] = map[`charm_${ch.id}`];
   const relics: Record<number, Texture> = {};
-  for (let i = 0; i < 6; i++) relics[i] = buildDetailedIconTexture('gem', i);
+  for (let i = 0; i < 6; i++) relics[i] = map[`relic_${i}`];
   const scrolls: Record<number, Texture> = {};
-  for (let i = 0; i < 6; i++) scrolls[i] = buildDetailedIconTexture('scroll', i);
-  bump();
+  for (let i = 0; i < 6; i++) scrolls[i] = map[`scroll_${i}`];
 
   await yieldFrame();
   const bagua = buildBaguaTextures();
+  if (map.ui_coin) bagua.coin = map.ui_coin;
   bump();
 
   return {

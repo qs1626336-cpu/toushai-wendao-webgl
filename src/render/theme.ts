@@ -56,6 +56,15 @@ export function makeText(
   return new Text({ text: content, style });
 }
 
+/** 将精灵按原图纵横比等比缩放，使其严丝合缝地落入 maxW × maxH 展示框内 */
+export function fitSprite(sp: Sprite, maxW: number, maxH: number): number {
+  const tw = sp.texture.width || 1;
+  const th = sp.texture.height || 1;
+  const sc = Math.min(maxW / tw, maxH / th);
+  sp.scale.set(sc);
+  return sc;
+}
+
 /** 1:1 还原 v14.2 玄铁石刻 + 冷银四铆钉 + 内凹暗槽面板 */
 export function drawStonePanel(
   g: Graphics,
@@ -233,4 +242,181 @@ export function drawHalfHpBars(
       g.rect(sx + 1 + halfW, y + 1, 2, h - 2).fill({ color: 0xffe49e });
     }
   }
+}
+
+interface SheenEntry {
+  sp: Sprite;
+  glowWrap: Container;
+  glowOuter: Sprite;
+  glowInner: Sprite;
+  sheenWrap: Container;
+  maskSp: Sprite;
+  sheenBar: Graphics;
+  spark1: Graphics;
+  spark2: Graphics;
+  phase: number;
+  baseW: number;
+  baseH: number;
+  intensity: number;
+}
+
+const SHEEN_ENTRIES: SheenEntry[] = [];
+let sheenLoopStarted = false;
+
+function ensureSheenLoop(): void {
+  if (sheenLoopStarted || typeof requestAnimationFrame === 'undefined') return;
+  sheenLoopStarted = true;
+  const tick = (now: number) => {
+    for (let i = SHEEN_ENTRIES.length - 1; i >= 0; i--) {
+      const e = SHEEN_ENTRIES[i];
+      if (e.sp.destroyed || e.glowWrap.destroyed || e.sheenWrap.destroyed || !e.sp.parent) {
+        SHEEN_ENTRIES.splice(i, 1);
+        continue;
+      }
+      const active = e.sp.visible && e.sp.alpha > 0.55;
+      e.glowWrap.visible = active;
+      e.sheenWrap.visible = active;
+      if (!active) continue;
+
+      // 实时跟随主精灵位移（兼容 hover 微抬动画）
+      e.glowWrap.position.set(e.sp.x, e.sp.y);
+      e.sheenWrap.position.set(e.sp.x, e.sp.y);
+      const sx = e.sp.scale.x;
+      const sy = e.sp.scale.y;
+      e.glowOuter.scale.set(sx * 1.12, sy * 1.09);
+      e.glowInner.scale.set(sx * 1.05, sy * 1.04);
+      e.maskSp.scale.set(sx, sy);
+
+      const t = now * 0.001 + e.phase;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 2.2);
+      e.glowOuter.alpha = (0.14 + pulse * 0.14) * e.intensity;
+      e.glowInner.alpha = (0.20 + pulse * 0.16) * e.intensity;
+
+      // 每 3.1s 丝滑斜向扫过卡面一次（前 0.92s 掠过，其余时间安静蓄势）
+      const period = 3.1;
+      const local = ((t % period) + period) % period;
+      if (local < 0.92) {
+        const u = local / 0.92;
+        const ease = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+        const span = e.baseW + e.baseH * 0.65 + 48;
+        e.sheenBar.x = -span * 0.5 + ease * span;
+        e.sheenBar.alpha = Math.sin(u * Math.PI) * 0.92 * e.intensity;
+      } else {
+        e.sheenBar.alpha = 0;
+      }
+
+      // 两颗极细卡面像素星芒交替微闪
+      const s1 = Math.max(0, Math.sin(t * 3.1));
+      const s2 = Math.max(0, Math.sin(t * 2.5 + 2.1));
+      e.spark1.alpha = Math.pow(s1, 4) * 0.9 * e.intensity;
+      e.spark1.scale.set(0.6 + s1 * 0.55);
+      e.spark2.alpha = Math.pow(s2, 4) * 0.85 * e.intensity;
+      e.spark2.scale.set(0.55 + s2 * 0.5);
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/**
+ * 为仙品（及伪神红）符箓/法器挂载统一的高级卡面光泽（斜向流光扫过）与贴轮廓呼吸外发光。
+ * 必须在 `sp` 已经 `addChild` 到 `parent` 且设置好 `anchor(0.5)` / `scale` / `position` 后调用。
+ */
+export function attachImmortalSheen(
+  parent: Container,
+  sp: Sprite,
+  opts?: { pseudoGod?: boolean; intensity?: number; phaseOffset?: number },
+): void {
+  const idx = parent.children.indexOf(sp);
+  if (idx < 0) return;
+
+  const pseudoGod = Boolean(opts?.pseudoGod);
+  const intensity = opts?.intensity ?? 1;
+  const baseW = Math.max(24, sp.width);
+  const baseH = Math.max(24, sp.height);
+
+  // 1. 底层贴轮廓双层呼吸外发光（完全贴合像素轮廓，零方框溢色）
+  const glowWrap = new Container();
+  glowWrap.position.set(sp.x, sp.y);
+  glowWrap.eventMode = 'none';
+
+  const glowOuter = new Sprite(sp.texture);
+  glowOuter.anchor.set(0.5);
+  glowOuter.scale.set(sp.scale.x * 1.12, sp.scale.y * 1.09);
+  glowOuter.tint = pseudoGod ? 0xff4c5e : 0xffc645;
+  glowOuter.blendMode = 'add';
+  glowOuter.alpha = 0.22 * intensity;
+
+  const glowInner = new Sprite(sp.texture);
+  glowInner.anchor.set(0.5);
+  glowInner.scale.set(sp.scale.x * 1.05, sp.scale.y * 1.04);
+  glowInner.tint = pseudoGod ? 0xffb36b : 0xfff0a8;
+  glowInner.blendMode = 'add';
+  glowInner.alpha = 0.28 * intensity;
+
+  glowWrap.addChild(glowOuter, glowInner);
+  parent.addChildAt(glowWrap, idx);
+
+  // 2. 顶层卡面斜向光泽（使用精灵自身 Alpha Mask 严丝合缝裁剪在卡面像素内）
+  const sheenWrap = new Container();
+  sheenWrap.position.set(sp.x, sp.y);
+  sheenWrap.eventMode = 'none';
+
+  const maskSp = new Sprite(sp.texture);
+  maskSp.anchor.set(0.5);
+  maskSp.scale.set(sp.scale.x, sp.scale.y);
+  sheenWrap.addChild(maskSp);
+
+  const sheenBar = new Graphics();
+  const barH = Math.max(baseW, baseH) * 1.85;
+  const mainW = Math.max(10, Math.min(28, baseW * 0.26));
+  const thinW = Math.max(3, mainW * 0.28);
+  const tintMain = pseudoGod ? 0xffe2be : 0xfff7d6;
+  sheenBar.rect(-mainW * 0.9, -barH * 0.5, mainW * 1.8, barH).fill({ color: tintMain, alpha: 0.22 });
+  sheenBar.rect(-mainW * 0.42, -barH * 0.5, mainW * 0.84, barH).fill({ color: 0xffffff, alpha: 0.44 });
+  sheenBar.rect(mainW * 0.72, -barH * 0.5, thinW, barH).fill({ color: tintMain, alpha: 0.28 });
+  sheenBar.rotation = 0.46; // 约 26° 经典卡片斜扫角
+  sheenBar.blendMode = 'add';
+  sheenBar.mask = maskSp;
+  sheenBar.alpha = 0;
+  sheenWrap.addChild(sheenBar);
+
+  // 3. 卡面两颗极细像素十字星芒
+  const makeSpark = (r: number, col: number) => {
+    const g = new Graphics();
+    g.rect(-r, -0.8, r * 2, 1.6).fill({ color: col });
+    g.rect(-0.8, -r, 1.6, r * 2).fill({ color: col });
+    g.rect(-1.4, -1.4, 2.8, 2.8).fill({ color: 0xffffff });
+    g.blendMode = 'add';
+    g.alpha = 0;
+    return g;
+  };
+  const spR = Math.max(4, Math.min(8, baseW * 0.085));
+  const sparkCol = pseudoGod ? 0xffc88a : 0xfff4b8;
+  const spark1 = makeSpark(spR, sparkCol);
+  spark1.position.set(baseW * 0.28, -baseH * 0.30);
+  const spark2 = makeSpark(spR * 0.8, sparkCol);
+  spark2.position.set(-baseW * 0.26, baseH * 0.22);
+  sheenWrap.addChild(spark1, spark2);
+
+  const curIdx = parent.children.indexOf(sp);
+  parent.addChildAt(sheenWrap, curIdx + 1);
+
+  const phase = opts?.phaseOffset ?? ((sp.x * 0.017 + sp.y * 0.013) % 3.1);
+  SHEEN_ENTRIES.push({
+    sp,
+    glowWrap,
+    glowOuter,
+    glowInner,
+    sheenWrap,
+    maskSp,
+    sheenBar,
+    spark1,
+    spark2,
+    phase,
+    baseW,
+    baseH,
+    intensity,
+  });
+  ensureSheenLoop();
 }

@@ -23,7 +23,7 @@ import { getDifficulty } from '../core/difficulties';
 import { upcomingBossStageNum } from '../core/bosses';
 import type { CharacterId, Die, ElementType, LuckReward } from '../core/types';
 import { STAGE_H, STAGE_W, ZONES } from './layout';
-import { ELEM_COLORS, PALETTE, createButton, drawHalfHpBars, drawStonePanel, makeText } from './theme';
+import { ELEM_COLORS, PALETTE, attachImmortalSheen, createButton, drawHalfHpBars, drawStonePanel, fitSprite, makeText } from './theme';
 import {
   FINAL_TIERS,
   type FlameSurface,
@@ -789,7 +789,7 @@ export class BattleScene extends Container {
       pg.rect(-12, -24, 1.5, 48).fill({ color: 0x3d515c });
       const coinSp = new Sprite(this.textures.bagua.coin);
       coinSp.anchor.set(0.5);
-      coinSp.scale.set(1.65);
+      fitSprite(coinSp, 44, 44);
       coinSp.position.set(-228, 0);
       const numSp = new Sprite(
         getChunkyTexture('69', { scale: 3.5, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b' }),
@@ -1467,12 +1467,12 @@ export class BattleScene extends Container {
       } else {
         this.arenaEngine.render(now);
       }
-    } else if (this.modal === 'result') {
+    } else if (this.modal === 'result' || this.modal === 'shop') {
       this.arenaEngine.hdRenderer.renderPortrait(
         this.engine.run.characterId,
         this.engine.run.realm,
         this.elapsed,
-        this.engine.battle.phase === 'lost',
+        this.modal === 'result' && this.engine.battle.phase === 'lost',
       );
     }
 
@@ -1649,12 +1649,12 @@ export class BattleScene extends Container {
     this.buildTable();
 
     if (this.modal) {
-      if (this.modal === 'result') {
+      if (this.modal === 'result' || this.modal === 'shop') {
         this.arenaEngine.hdRenderer.renderPortrait(
           this.engine.run.characterId,
           this.engine.run.realm,
           this.elapsed,
-          this.engine.battle.phase === 'lost',
+          this.modal === 'result' && this.engine.battle.phase === 'lost',
           true,
         );
       }
@@ -1879,12 +1879,12 @@ export class BattleScene extends Container {
 
       const kt = makeText(k, 14, isCoin ? 0xf5dfa8 : 0xcad6da);
       kt.anchor.set(0.5, 0);
-      kt.position.set(cx + sw * 0.5 + (isCoin ? 9 : 0), cy + 12);
+      kt.position.set(cx + sw * 0.5 + (isCoin ? 10 : 0), cy + 12);
       this.sidebarLayer.addChild(kt);
       if (isCoin) {
         const cSp = new Sprite(this.textures.bagua.coin);
-        cSp.scale.set(0.84);
-        cSp.position.set(kt.x - kt.width * 0.5 - 20, cy + 12);
+        fitSprite(cSp, 19, 19);
+        cSp.position.set(kt.x - kt.width * 0.5 - 23, cy + 11.5);
         this.sidebarLayer.addChild(cSp);
         this.moneyCardCenter = { x: cx + sw * 0.5, y: cy + 48 };
       }
@@ -1926,15 +1926,19 @@ export class BattleScene extends Container {
 
       const cg = new Graphics();
       const isAsc = cid !== undefined && isCharmAscended(run, cid);
-      const ascBorder = cid !== undefined && isAsc
-        ? [0xd09cff, 0xffd25e, 0xff5a66][CHARMS[cid].tier]
-        : PALETTE.goldMid;
-      const ascFill = cid !== undefined && isAsc
-        ? [0x1c172b, 0x241d11, 0x2b1218][CHARMS[cid].tier]
-        : 0x162129;
+      const slotBorder = cid !== undefined
+        ? (isAsc
+          ? [0xd09cff, 0xffd25e, 0xff5a66][CHARMS[cid].tier]
+          : [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][CHARMS[cid].tier])
+        : 0x45565f;
+      const slotFill = cid !== undefined
+        ? (isAsc
+          ? [0x1c172b, 0x241d11, 0x2b1218][CHARMS[cid].tier]
+          : [0x12221e, 0x1a1829, 0x231d13][CHARMS[cid].tier])
+        : 0x11191f;
       drawStonePanel(cg, 0, 0, cSlotW, 102, {
-        fill: cid !== undefined ? (sealed ? 0x2a1822 : ascFill) : 0x11191f,
-        border: sealed ? PALETTE.crimson : cid !== undefined ? ascBorder : 0x45565f,
+        fill: cid !== undefined ? (sealed ? 0x2a1822 : slotFill) : 0x11191f,
+        border: sealed ? PALETTE.crimson : slotBorder,
         rivets: false,
       });
       if (cid === undefined) {
@@ -1948,10 +1952,13 @@ export class BattleScene extends Container {
         const def = CHARMS[cid];
         const sp = new Sprite(this.textures.charms[cid]);
         sp.anchor.set(0.5);
-        sp.scale.set(1.42);
+        fitSprite(sp, 50, 88);
         sp.position.set(cSlotW * 0.5, 51);
         sp.alpha = sealed ? 0.35 : 1;
         slot.addChild(sp);
+        if (def.tier === 2 && !sealed) {
+          attachImmortalSheen(slot, sp, { pseudoGod: isAsc, intensity: 0.92, phaseOffset: i * 0.9 });
+        }
 
         if (isAsc && !sealed) {
           const badgeCol = [0xd09cff, 0xffd25e, 0xff5a66][def.tier];
@@ -1964,7 +1971,7 @@ export class BattleScene extends Container {
           slot.addChild(bgB, bt);
         }
 
-        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2), 14, sealed ? PALETTE.crimson : isAsc ? ascBorder : 0xf5e1b5, { bold: true });
+        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2), 14, sealed ? PALETTE.crimson : slotBorder, { bold: true });
         nm.anchor.set(0.5, 0);
         nm.position.set(cSlotW * 0.5, 106);
         slot.addChild(nm);
@@ -2000,23 +2007,33 @@ export class BattleScene extends Container {
     const bagH = 74;
     const bagBox = new Container();
     bagBox.position.set(px + 12, bagY);
+    const bagRel = run.bag !== null ? RELICS[run.bag] : null;
+    const bagBorder = bagRel !== null && !b.bagUsed
+      ? [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][bagRel.tier]
+      : 0x576a73;
+    const bagFill = bagRel !== null && !b.bagUsed
+      ? [0x12221e, 0x1a1829, 0x221c12][bagRel.tier]
+      : 0x131c22;
     const bgG = new Graphics();
     drawStonePanel(bgG, 0, 0, pw - 24, bagH, {
-      fill: 0x131c22,
-      border: run.bag !== null && !b.bagUsed ? PALETTE.jade : 0x576a73,
+      fill: bagFill,
+      border: bagBorder,
     });
     bagBox.addChild(bgG);
 
-    if (run.bag !== null) {
-      const rel = RELICS[run.bag];
+    if (bagRel !== null) {
+      const rel = bagRel;
       const sp = new Sprite(this.textures.relics[rel.id]);
       sp.anchor.set(0.5);
-      sp.scale.set(1.45);
+      fitSprite(sp, 52, 52);
       sp.position.set(36, bagH * 0.5);
       if (b.bagUsed) sp.alpha = 0.55;
       bagBox.addChild(sp);
+      if (rel.tier === 2 && !b.bagUsed) {
+        attachImmortalSheen(bagBox, sp, { intensity: 0.92, phaseOffset: 1.4 });
+      }
 
-      const rt1 = makeText(rel.name, 16, PALETTE.goldBright, { bold: true });
+      const rt1 = makeText(rel.name, 16, [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][rel.tier], { bold: true });
       rt1.position.set(68, 14);
       const rt2 = makeText(b.bagUsed ? '本局已施法' : '点击详情 / 施法', 13, b.bagUsed ? PALETTE.textMuted : PALETTE.jade);
       rt2.position.set(68, 40);
@@ -2433,7 +2450,7 @@ export class BattleScene extends Container {
         h: 48,
         label: '全部重洗 2',
         icon: this.textures.bagua.coin,
-        iconSize: 18,
+        iconSize: 24,
         disabled: run.coins < 2,
         fontSize: 16,
         onClick: () => {
@@ -3228,10 +3245,10 @@ export class BattleScene extends Container {
     lTxt.position.set(-pw * 0.5 + 18, 0);
     const coinSp = new Sprite(this.textures.bagua.coin);
     coinSp.anchor.set(0.5);
-    coinSp.scale.set(1.1);
-    coinSp.position.set(lTxt.x + lTxt.width + 18, 0);
+    fitSprite(coinSp, 30, 30);
+    coinSp.position.set(lTxt.x + lTxt.width + 20, 0);
     vSp.anchor.set(0, 0.5);
-    vSp.position.set(coinSp.x + 14, 0);
+    vSp.position.set(coinSp.x + 18, 0);
     plaque.addChild(lTxt, coinSp, vSp);
     this.fxLayer.addChild(plaque);
     if (this.formulaTextNode) this.formulaTextNode.visible = false;
@@ -3268,11 +3285,11 @@ export class BattleScene extends Container {
 
     const fly = new Container();
     const fg = new Graphics();
-    drawStonePanel(fg, -48, -22, 96, 44, { fill: 0x3f260c, border: 0xffe07c, rivets: false });
+    drawStonePanel(fg, -52, -24, 104, 48, { fill: 0x3f260c, border: 0xffe07c, rivets: false });
     const fc = new Sprite(this.textures.bagua.coin);
     fc.anchor.set(0.5);
-    fc.scale.set(1.1);
-    fc.position.set(-22, 0);
+    fitSprite(fc, 30, 30);
+    fc.position.set(-24, 0);
     const fv = new Sprite(getChunkyTexture(`+${reward.value}`, { scale: 3, outline: '#2e1505', top: '#fffce0', mid: '#ffe07c', bot: '#d48d28' }));
     fv.anchor.set(0.5);
     fv.position.set(14, 0);
@@ -3379,7 +3396,9 @@ export class BattleScene extends Container {
       ? new Sprite(this.textures.charms[charmId])
       : new Sprite(this.textures.bagua.taijiSeal);
     art.anchor.set(0.5);
-    const fullScale = charmId >= 0 ? 2.6 : 1.9;
+    const fullScale = charmId >= 0
+      ? Math.min(130 / (art.texture.width || 1), 215 / (art.texture.height || 1))
+      : 1.9;
     this.fxLayer.addChild(art);
 
     const banner = new Container();
@@ -3685,7 +3704,7 @@ export class BattleScene extends Container {
     pg.rect(-12, -24, 1.5, 48).fill({ color: 0x3d515c });
     const coinSp = new Sprite(this.textures.bagua.coin);
     coinSp.anchor.set(0.5);
-    coinSp.scale.set(1.65);
+    fitSprite(coinSp, 44, 44);
     coinSp.position.set(-228, 0);
     const numSp = new Sprite(
       getChunkyTexture(String(coinsBefore), { scale: 3.5, outline: '#2e1905', top: '#fff6cf', mid: '#ffe082', bot: '#c4852b' }),

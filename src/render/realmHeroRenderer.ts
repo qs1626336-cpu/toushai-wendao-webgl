@@ -20,7 +20,7 @@ const HERO_FOOT_Y = 306;
 const ELEM_COLS = ['#ffda56', '#62efad', '#6ecbff', '#ff7766', '#d6a1ff'] as const;
 
 export interface HDRenderParams {
-  realmTier: number; // 1=筑基, 2=元婴, 3=化神
+  realmTier: number; // 0=炼气, 1=筑基, 2=元婴, 3=化神
   t: number;
   u: number; // 攻击经过秒数，<0 表示无攻击
   slash: number; // 0..1 施法抬手曲线
@@ -32,6 +32,7 @@ export interface HDRenderParams {
   shakeY500: number;
   tier: number; // 0..6 技能档位
   actionActive: boolean;
+  actionDuration?: number;
   still: { start: number; duration: number; tier: number } | null;
   effectiveNow: number;
   forceCastPose: boolean;
@@ -295,7 +296,7 @@ export class RealmHeroHDRenderer {
     g.fill();
     g.restore();
 
-    // 4. 对应四境界的实时动态待机主角（四阶人物身高严格统一在 ~375px，饱满大气、脚踏实地！）
+    // 4. 对应四境界的实时动态待机主角（100% 原生超清真透明底原画 + 精准身高统一 + 视频纯光效 Additive 叠加）
     if (characterId === 'xuanfu' && realmTier >= 1) {
       g.save();
       g.imageSmoothingEnabled = true;
@@ -480,7 +481,7 @@ export class RealmHeroHDRenderer {
       this.drawArenaBackdropMood(rt, p.tier, p.u, p.t, hx, hy);
     }
 
-    // 2. 高清无缝拆区动态骨骼角色 + 真实立体飘带 + 金丹/背轮/脚阵/仙山
+    // 2. 高清无缝拆区动态骨骼角色 + 真实立体飘带 + 视频纯发光叠加层（青风 / 千辐金轮光芒）
     this.drawArticulatedHero(rt, p, hx, hy);
 
     // 3. 4~6 档各自不同的高清时停演出（4 太虚星盘 / 5 九宫翠金阵 / 6 万符紫金天门）并叠加境界进化！
