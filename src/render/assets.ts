@@ -139,25 +139,24 @@ export async function loadTitleTextures(onProgress?: (pct: number) => void): Pro
   return out;
 }
 
-// 大厅初始画面仅使用渡口、炼气人物和五颗装饰骰。其余境界按顺序补齐，
-// 与战斗共用同一份 Image 和程序生成的八卦，不在关键路径烘焙战斗贴图。
-let seals: BaguaTextures | undefined;
-export async function loadHallTextures() {
-  const keys = ELEMENTS.map((el, i) => el + '-' + [5, 3, 1, 4, 2][i]);
-  const [scene, tao, ...diceImages] = await Promise.all([
+export type HeroTextures = {
+  rawImages: Pick<GameTextures['rawImages'], 'tao' | 'scenes' | 'xuanfuRealms'> &
+    Partial<Pick<GameTextures['rawImages'], 'taoCast'>>;
+};
+
+export const HALL_SCENES = [0, 2, 5, 6] as const;
+
+// 渡口与炼气人物就绪即可进大厅，高阶预览与战局共用图片缓存。
+export async function loadHallTextures(): Promise<HeroTextures> {
+  const [scene, tao] = await Promise.all([
     loadHtmlImage('./assets/scenes/s0.webp'), loadHtmlImage('./assets/tao.png'),
-    ...keys.map(k => loadHtmlImage('./assets/dice/' + k + '.png')),
   ]);
-  const dice: Record<string, Texture> = {};
-  keys.forEach((k, i) => { dice[k] = textureFromImg(diceImages[i], 'nearest'); });
   const scenes = [scene];
   const xuanfuRealms: GameTextures['rawImages']['xuanfuRealms'] = {
     idle: [tao], cast: [], orb: new Image(), island: new Image(), edict: new Image(),
   };
   const rawImages = { tao, scenes, xuanfuRealms };
-  const hall = { dice, scenes: [textureFromImg(scene, 'nearest')], rawImages,
-    bagua: seals ??= buildBaguaTextures() };
-  [2, 5, 6].forEach((id, i) => {
+  HALL_SCENES.slice(1).forEach((id, i) => {
     void Promise.all([loadHtmlImage('./assets/scenes/s' + id + '.webp'),
       loadHtmlImage('./assets/hero/xuanfu_' + (i + 1) + '_idle.png')])
       .then(([bg, hero]) => {
@@ -165,7 +164,7 @@ export async function loadHallTextures() {
         xuanfuRealms.idle[i + 1] = hero;
       }).catch(() => { /* 完整资源加载时重试 */ });
   });
-  return hall;
+  return { rawImages };
 }
 
 /**
@@ -301,7 +300,7 @@ export async function loadCoreTextures(
   for (let i = 0; i < 6; i++) scrolls[i] = map[`scroll_${i}`];
 
   await yieldFrame();
-  const bagua = seals ??= buildBaguaTextures();
+  const bagua = buildBaguaTextures();
   if (map.ui_coin) bagua.coin = map.ui_coin;
   bump();
 

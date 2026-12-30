@@ -1,6 +1,6 @@
 import { Sprite, Texture } from 'pixi.js';
 import type { CharacterId } from '../core/types';
-import type { GameTextures } from './assets';
+import type { HeroTextures } from './assets';
 import { ZONES } from './layout';
 
 const { sin, cos, PI, floor, round, abs, max, min, atan2, sqrt } = Math;
@@ -65,9 +65,9 @@ export class RealmHeroHDRenderer {
   private taoSilCtx: CanvasRenderingContext2D;
   private lastPortraitMs = 0;
   private lastHallMs = 0;
-  private textures: GameTextures;
+  private textures: HeroTextures;
 
-  constructor(textures: GameTextures) {
+  constructor(textures: HeroTextures) {
     this.textures = textures;
     this.canvas = document.createElement('canvas');
     this.canvas.width = HD_W;

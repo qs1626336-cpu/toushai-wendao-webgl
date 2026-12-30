@@ -176,8 +176,7 @@ async function boot(): Promise<void> {
     if (hallPromise) return hallPromise;
     hallAssets ??= loadHallTextures();
     hallPromise = hallAssets.then((assets) => {
-      // HallScene 的旧签名要求全集，实际只读大厅资源。战斗与教程始终等待完整集合。
-      const hall = new HallScene(engine, assets as GameTextures, {
+      const hall = new HallScene(engine, assets, {
         onStartRun: (charId, realm) => void startBattle(() => { engine.startNewRun(charId, realm); }),
         onResumeRun: () => void startBattle(() => engine.resumeSavedRun()),
         onBackTitle: () => { if (!startingRun) void switchSceneAnimated('title'); },

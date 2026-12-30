@@ -1,16 +1,22 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.3.1）AI 接力与架构说明文档
+# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.4）AI 接力与架构说明文档
 
 > **给接力开发的 Antigravity / 开发者（如跨设备无缝接力）**
-> **当前版本**：**V18.3.1**（`package.json` `18.3.1`，最后更新：2026-12-30）
+> **当前版本**：**V18.4**（`package.json` `18.4.0`，最后更新：2026-12-30）
 > **源码仓库**：`qs1626336-cpu/toushai-wendao-webgl`（唯一活跃开发库）
 > **线上 Pages 预览**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/（部署在 `qs1626336-cpu/toushai-wendao` 仓库 `main` 分支的 `webgl/` 目录）
 > **旧版架构声明（重要）**：`qs1626336-cpu/toushai-wendao` 根目录的旧版非 WebGL HTML/Canvas 架构已**正式停止更新并冻结**；后续所有迭代一律只在 `toushai-wendao-webgl` 进行，发布上线时**仅同步 `dist/` → `toushai-wendao/webgl/`**，严禁改动 `toushai-wendao` 根目录旧文件。
 
 ---
 
-## 一、项目定位与 V18.3.1 最新上线核心成果
+## 一、项目定位与 V18.4 最新上线核心成果
 
 本项目采用 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 从零构建的跨端底座，面向 **一码四端**（网页试玩 / 微信小游戏优先 / Android / iOS），逻辑舞台固定 `1620 × 818`（约 `1.98:1`，自带移动端安全区适配）。
+
+### V18.4 五脉选角大厅
+
+- 第四版大厅实装为 PixiJS 场景，沿用战斗分段气血、角色待机动画、原有存档及解锁状态。进入大厅首屏只需渡口和炼气人物。
+- 选择任意境界查看难度、技能与外观，点「查看难度对照」比较四境界的基础数值。锁定境界可预览，开启「预览全境界」后可临时出战。
+- 按《终极版规划草案》中的流派配色与机制，`src/render/hallIcons.ts` 绘制五脉各四阶技能符。当前仅开放玄符道，其他四脉保留锁定入口，未开放角色的图标仅供后续接入。
 
 ### V18.3.1 封面与入场修复
 
@@ -128,7 +134,7 @@ npm run dev
 # 2. 类型检查 + 生产构建（输出到 dist/）
 npm run build
 
-# 3. 运行 8 项核心单元测试
+# 3. 运行 9 项核心单元测试
 npm test
 # Windows PowerShell 备注（若禁用了 npm.ps1 可用 npm.cmd / npx.cmd）：
 # npx.cmd esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=dist/_core.test.mjs; node dist/_core.test.mjs; Remove-Item dist\_core.test.mjs

@@ -9,6 +9,8 @@ import {
   calcHand,
   chengshengMult,
   effectiveLuck,
+  effectiveResist,
+  realmResist,
   evaluate,
   fmtHp,
   freshRun,
@@ -466,4 +468,17 @@ test('dual-track pseudo ascension & 4th shop charm slot', () => {
   assert.equal(scAsc.pName, '三带二');
   assert.ok(scAsc.effects.some((e) => e.id === 16 && e.xMult === 1.25));
   assert.ok(scAsc.effects.some((e) => e.id === 9 && e.xMult === 1.75));
+});
+
+test('hall resistance matches fresh runs and preserves realm floors and gear bonuses', () => {
+  for (const id of CHARACTER_ORDER) {
+    for (const { tier } of DIFFICULTIES) {
+      const run = freshRun(id, tier);
+      const base = id === 'xuanfu' ? [0.25, 0.35, 0.35, 0.5][tier] : CHARACTERS[id].baseResist;
+      assert.equal(realmResist(id, tier), base);
+      assert.equal(effectiveResist(run), base);
+      run.charms.push(20);
+      assert.equal(effectiveResist(run), Math.min(0.85, base + 0.3));
+    }
+  }
 });

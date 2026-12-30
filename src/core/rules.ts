@@ -527,13 +527,14 @@ export function effectiveLuck(owner: RunState): number {
   return luckVal;
 }
 
+export function realmResist(characterId: CharacterId, realm: RealmTier, bonus = 0): number {
+  const base = getCharacter(characterId).baseResist + bonus;
+  if (characterId !== 'xuanfu' || realm === 0) return base;
+  return Math.max(base, realm >= 3 ? 0.5 : 0.35);
+}
+
 export function effectiveResist(owner: RunState): number {
-  const ch = getCharacter(owner.characterId);
-  let res = ch.baseResist + (owner.bonusResist || 0);
-  if (owner.characterId === 'xuanfu') {
-    if (owner.realm >= 3) res = Math.max(res, 0.5);
-    else if (owner.realm >= 1) res = Math.max(res, 0.35);
-  }
+  let res = realmResist(owner.characterId, owner.realm, owner.bonusResist || 0);
   if (owner.charms.includes(20)) res += isCharmAscended(owner, 20) ? 0.4 : 0.3; // 清心铃（伪紫 +40%）
   return Math.min(0.85, res);
 }
