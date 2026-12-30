@@ -850,6 +850,109 @@ export class SoundEngine {
       for (const pn of tr.pad) smPad(t, mHz(pn), pDur, id === 3 || id === 2 ? 0.055 : 0.036);
     }
   }
+  /** 符箓升阶蓄力光流音（从底向上染色的上升灵韵） */
+  ascendChargeSfx(durSec = 0.82): void {
+    if (!this.soundOn || !this.ctx || !this.fxBus) return;
+    try {
+      const a = this.ctx;
+      const now = a.currentTime;
+      const o = a.createOscillator();
+      const o2 = a.createOscillator();
+      const g = a.createGain();
+      o.type = 'triangle';
+      o2.type = 'sine';
+      o.frequency.setValueAtTime(240, now);
+      o.frequency.exponentialRampToValueAtTime(680, now + durSec);
+      o2.frequency.setValueAtTime(360, now);
+      o2.frequency.exponentialRampToValueAtTime(1020, now + durSec);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + durSec * 0.72);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + durSec + 0.06);
+      o.connect(g);
+      o2.connect(g);
+      g.connect(this.fxBus);
+      o.start(now);
+      o2.start(now);
+      o.stop(now + durSec + 0.08);
+      o2.stop(now + durSec + 0.08);
+    } catch { /* ignore */ }
+  }
+
+  /** 符箓升阶成功音效：五声清越金钟和弦 + 璀璨灵符爆发 */
+  ascendSuccessSfx(): void {
+    if (!this.soundOn || !this.ctx || !this.fxBus) return;
+    try {
+      const a = this.ctx;
+      const now = a.currentTime;
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+      notes.forEach((hz, idx) => {
+        const at = now + idx * 0.055;
+        const o = a.createOscillator();
+        const g = a.createGain();
+        o.type = idx % 2 === 0 ? 'triangle' : 'sine';
+        o.frequency.setValueAtTime(hz, at);
+        g.gain.setValueAtTime(0.001, at);
+        g.gain.linearRampToValueAtTime(0.18 - idx * 0.018, at + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 0.85);
+        o.connect(g);
+        g.connect(this.fxBus!);
+        o.start(at);
+        o.stop(at + 0.88);
+      });
+      this.sample('charm', 0.6, 1.24);
+    } catch { /* ignore */ }
+  }
+
+  /** 符箓升阶失败音效：灵光半途断裂咔嚓 + 低沉熄火下坠 */
+  ascendFailSfx(): void {
+    if (!this.soundOn || !this.ctx || !this.fxBus) return;
+    try {
+      const a = this.ctx;
+      const now = a.currentTime;
+      // 1. 灵光崩裂短促咔嚓噪声
+      if (this.noiseBuf) {
+        const n = a.createBufferSource();
+        n.buffer = this.noiseBuf;
+        const f = a.createBiquadFilter();
+        f.type = 'bandpass';
+        f.frequency.setValueAtTime(1600, now);
+        f.frequency.exponentialRampToValueAtTime(320, now + 0.14);
+        f.Q.value = 1.6;
+        const ng = a.createGain();
+        ng.gain.setValueAtTime(0.26, now);
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+        n.connect(f);
+        f.connect(ng);
+        ng.connect(this.fxBus);
+        n.start(now);
+        n.stop(now + 0.17);
+      }
+      // 2. 低沉黯淡下坠双音（熄火失落感）
+      const freqs = [
+        [310, 155, 0.02, 0.42, 0.22],
+        [220, 108, 0.12, 0.56, 0.19],
+      ] as const;
+      for (const [f0, f1, off, dur, vol] of freqs) {
+        const o = a.createOscillator();
+        const g = a.createGain();
+        o.type = 'sawtooth';
+        const lp = a.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(720, now + off);
+        lp.frequency.exponentialRampToValueAtTime(180, now + off + dur);
+        o.frequency.setValueAtTime(f0, now + off);
+        o.frequency.exponentialRampToValueAtTime(f1, now + off + dur);
+        g.gain.setValueAtTime(0.001, now + off);
+        g.gain.linearRampToValueAtTime(vol, now + off + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + off + dur);
+        o.connect(lp);
+        lp.connect(g);
+        g.connect(this.fxBus);
+        o.start(now + off);
+        o.stop(now + off + dur + 0.03);
+      }
+    } catch { /* ignore */ }
+  }
 }
 
 export const soundEngine = new SoundEngine();

@@ -81,6 +81,14 @@ async function boot(): Promise<void> {
         titleScene.openModal('tutorial');
       });
     },
+    onMenuRevealed: () => {
+      // 待玩家点击进入标题菜单后再静默预载后台战斗场景，彻底避免初看封面视频时主线程建场卡顿！
+      setTimeout(() => {
+        ensureCoreReady().catch((err) => {
+          console.warn('Background core preload failed (will retry on click):', err);
+        });
+      }, 360);
+    },
   });
 
   stageRoot.addChild(titleScene, transitionVeil);
@@ -106,6 +114,7 @@ async function boot(): Promise<void> {
   function switchScene(mode: 'title' | 'hall' | 'battle'): void {
     activeMode = mode;
     titleScene.visible = mode === 'title';
+    titleScene.setVideoActive(mode === 'title');
     if (hallScene) hallScene.visible = mode === 'hall';
     if (battleScene) battleScene.visible = mode === 'battle';
     if (mode === 'title') {
@@ -273,15 +282,13 @@ async function boot(): Promise<void> {
   };
 
   const qaMode = new URLSearchParams(window.location.search).get('qa');
-  if (!qaMode || qaMode === 'title' || qaMode === 'title_ach') {
+  if (!qaMode || qaMode === 'title' || qaMode === 'title_menu' || qaMode === 'title_ach') {
+    if (qaMode === 'title_menu') {
+      titleScene.revealMenuInstant();
+      setTimeout(() => { ensureCoreReady().catch(() => {}); }, 360);
+    }
     if (qaMode === 'title_ach') titleScene.openModal('achievements');
     dismissBoot();
-    // 首屏渲染稳定 ~120ms 后静默预载后台战斗资源，用户停留在封面时即在后台悄然就绪
-    setTimeout(() => {
-      ensureCoreReady().catch((err) => {
-        console.warn('Background core preload failed (will retry on click):', err);
-      });
-    }, 120);
   } else if (qaMode === 'title_guide') {
     await ensureCoreReady();
     switchScene('title');

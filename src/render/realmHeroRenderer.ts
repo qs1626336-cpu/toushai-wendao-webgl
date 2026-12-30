@@ -36,6 +36,8 @@ export interface HDRenderParams {
   effectiveNow: number;
   forceCastPose: boolean;
   showOldGhost: boolean;
+  /** 当 PixelFX 接管玄符道全 0~6 档技能时，跳过旧版矢量技能与时停，保留高清动态人物骨骼 */
+  skipHighUltSpell?: boolean;
 }
 
 /**
@@ -472,7 +474,9 @@ export class RealmHeroHDRenderer {
     }
 
     // 1. 高阶攻击期间的全场氛围压暗与化神千辐金轮底幕（仅随境界递增，绝不覆盖各招式独有特色）
-    if (p.actionActive && p.u >= 0 && p.u <= 0.96) {
+    const pfxTakesOverAction = Boolean(p.skipHighUltSpell);
+    const pfxTakesOverStill = Boolean(p.skipHighUltSpell && p.still && (p.still.tier || 4) >= 4);
+    if (p.actionActive && p.u >= 0 && p.u <= 0.96 && !pfxTakesOverAction) {
       this.drawArenaBackdropMood(rt, p.tier, p.u, p.t, hx, hy);
     }
 
@@ -480,12 +484,12 @@ export class RealmHeroHDRenderer {
     this.drawArticulatedHero(rt, p, hx, hy);
 
     // 3. 4~6 档各自不同的高清时停演出（4 太虚星盘 / 5 九宫翠金阵 / 6 万符紫金天门）并叠加境界进化！
-    if (p.still) {
+    if (p.still && !pfxTakesOverStill) {
       this.drawHDStill(rt, p.still.tier || 4, p.effectiveNow, p.still.start, p.still.duration);
     }
 
     // 4. 0~6 七个完全不同招式的高清进化演出（每个档位保留独有骨架，按筑基/元婴/化神大幅升级数量、范围与招牌法相！）
-    if (p.actionActive && p.u >= 0 && p.u <= 0.96) {
+    if (p.actionActive && p.u >= 0 && p.u <= 0.96 && !pfxTakesOverAction) {
       this.drawHDSpell(rt, p.tier, p.u, p.t, hx, hy, ex, ey);
     }
 

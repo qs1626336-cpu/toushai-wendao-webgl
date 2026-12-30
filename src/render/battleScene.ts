@@ -7,11 +7,13 @@ import {
   CLEAR_STAGE,
   PSEUDO_GRADES,
   RELICS,
+  ascendRitualSpec,
   fmtHp,
   fmtMult,
   isCharmAscended,
   powerOf,
   pseudoPrice,
+  resolveOfferAscendEl,
   runPool,
   spellNameFor,
   stageAt,
@@ -33,6 +35,7 @@ import {
   stepFlameSurface,
 } from './pixelArt';
 import { PixelArenaEngine } from './arenaEngine';
+import { CharmAscendRitualOverlay } from './charmAscendRitual';
 import {
   type BattleModalType,
   type DetailsTab,
@@ -320,6 +323,7 @@ export class BattleScene extends Container {
   private pendingReplaceOfferIdx: number | null = null;
   private relicTargets: string[] = [];
   private relicParam: number | ElementType | undefined;
+  private ascendRitual: CharmAscendRitualOverlay;
 
   constructor(
     engine: GameEngine,
@@ -401,9 +405,12 @@ export class BattleScene extends Container {
 
     this.fxLayer.addChild(this.fxGfx, this.castBanner, this.hitBanner, this.arenaCurtain, this.toastWrap);
 
+    this.ascendRitual = new CharmAscendRitualOverlay(engine, textures);
+
     this.addChild(
       this.arenaEngine.sprite,
       this.arenaEngine.hdSprite,
+      this.arenaEngine.pfxSprite,
       this.arenaHudLayer,
       this.tableLayer,
       this.sidebarLayer,
@@ -413,6 +420,7 @@ export class BattleScene extends Container {
       this.dragLayer,
       this.curtainLayer,
       this.modalLayer,
+      this.ascendRitual,
     );
   }
 
@@ -429,6 +437,7 @@ export class BattleScene extends Container {
     this.hudPlayerHpOverride = null;
     this.cancelDrag();
     this.clearMotionDice();
+    this.ascendRitual.cancel();
     this.cupSprite.visible = false;
     this.tallyActive = false;
     this.tallyLayer.visible = false;
@@ -489,16 +498,16 @@ export class BattleScene extends Container {
       { id: 'sp-2', el: '金', n: 5, mark: '玄', origin: '乾坤骰炼化' },
     ];
     this.enter();
-    if (mode === 'shop' || mode === 'shop4') {
+    if (mode === 'shop' || mode === 'shop4' || mode.startsWith('ascend_')) {
       this.engine.run.coins = 72;
-      this.engine.run.charms = [0, 15, 9];
-      this.engine.run.charmMeta[15] = { level: 1 }; // 已升品伪金·万法归宗
+      this.engine.run.charms = mode === 'ascend_luck' || mode === 'ascend_info' ? [0, 18, 9] : [0, 15, 9];
+      if (this.engine.run.charms.includes(15)) this.engine.run.charmMeta[15] = { level: 1 }; // 已升品伪金·万法归宗
       this.engine.run.shopCharmSlots = mode === 'shop4' ? 4 : 3;
       this.engine.openShop();
       const baseOffers = [
-        { id: 9, sold: false, price: CHARMS[9].cost }, // 轨 A：同名重逢赌升伪神红
-        { id: 8, sold: false, ascended: true, price: pseudoPrice(CHARMS[8].cost) }, // 轨 B：稀世伪神红直出
-        { id: 17, sold: false, price: CHARMS[17].cost }, // 普通仙品金
+        { id: 9, sold: false, ascendEl: '火' as ElementType, price: CHARMS[9].cost }, // 轨 A：同名重逢摇骰升伪神红
+        { id: 8, sold: false, ascended: true, price: pseudoPrice(CHARMS[8].cost) }, // 轨 B：稀世伪神红直出(×2.0)
+        { id: 0, sold: false, ascendEl: '木' as ElementType, price: CHARMS[0].cost }, // 轨 A：同名凡品摇骰升伪紫
       ];
       if (mode === 'shop4') {
         baseOffers.push({ id: 4, sold: false, ascended: true, price: pseudoPrice(CHARMS[4].cost) }); // 第 4 格稀世伪金
@@ -511,8 +520,22 @@ export class BattleScene extends Container {
         { kind: 'relic', id: 0, sold: false },
       ];
       this.engine.run.shopSlots = 4;
-      this.modal = 'shop';
-      this.rebuild();
+      if (mode === 'ascend_info') {
+        this.shopInspect = { kind: 'charm', offerIndex: 0 };
+        this.modal = 'shop_info';
+        this.rebuild();
+      } else if (mode === 'ascend_cup' || mode === 'ascend_luck' || mode === 'ascend_ok' || mode === 'ascend_fail') {
+        this.modal = 'shop';
+        this.rebuild();
+        const offer = this.engine.run.shop!.charms[0];
+        const def = CHARMS[offer.id];
+        const spec = ascendRitualSpec(def.tier, resolveOfferAscendEl(offer), this.engine.run);
+        const qaSub = mode === 'ascend_cup' ? 'cup' : mode === 'ascend_luck' ? 'luck_cup' : mode === 'ascend_ok' ? 'evo_ok' : 'evo_fail';
+        this.ascendRitual.showQaPreview(qaSub, offer.id, spec);
+      } else {
+        this.modal = 'shop';
+        this.rebuild();
+      }
     } else if (mode === 'shop_hands' || mode === 'shop_pool') {
       this.engine.openShop();
       this.shopRefTab = mode === 'shop_pool' ? 'pool' : 'hands';
@@ -610,7 +633,15 @@ export class BattleScene extends Container {
         this.buildArenaHudOnly();
       }
     } else if (mode === 'fx' || mode.startsWith('fx_snap') || mode.startsWith('fx_still')) {
-      // 玄符道 7 档全新符箓技能 + 角色动作互动验收台 / 静态定格截屏模式
+      // 玄符道 7 档全新符箓技能 + PixelFX 4/5/6 档大招样板互动验收台 / 静态定格截屏模式
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('realm')) {
+        this.engine.run.realm = Math.max(0, Math.min(3, Number(params.get('realm')) || 0)) as 0 | 1 | 2 | 3;
+      } else {
+        // 默认用化神/元婴高阶实绘形态展示大招，方便直观看高清角色 + PixelFX 像素大招协同效果
+        this.engine.run.realm = 2;
+      }
+      this.arenaEngine.usePixelFxUlts = params.get('pfx') !== '0';
       this.engine.battle = this.engine.createBattleState(5); // 忘川渡口 BOSS 场景，方便观感
       this.shownBossBriefStage = 6;
       this.modal = null;
@@ -622,21 +653,21 @@ export class BattleScene extends Container {
         this.arenaEngine.still = { start: baseNow, duration: 1000, tier };
         this.arenaEngine.action = null;
         this.arenaEngine.qaFreezeNow = baseNow + 680;
-        this.showCastBanner(tier);
+        this.showCastBanner(tier, true);
         this.arenaEngine.render(baseNow + 680);
       } else if (mode.startsWith('fx_snap')) {
         const raw = mode.replace('fx_snap', '');
         const hitPhase = raw.endsWith('b');
         const tier = Math.max(0, Math.min(6, Number(raw.replace('b', '')) || 0));
         const baseNow = 10000;
-        const offsetMs = hitPhase ? 520 : 340;
+        const offsetMs = params.has('at') ? Math.max(0, Number(params.get('at')) || 0) : hitPhase ? 520 : 340;
         this.arenaEngine.still = null;
         this.arenaEngine.action = { start: baseNow, counter: false, tier, foeId: this.engine.currentStage().foeId };
         this.arenaEngine.qaFreezeNow = baseNow + offsetMs;
-        this.showCastBanner(tier);
+        this.showCastBanner(tier, false);
         this.arenaEngine.render(baseNow + offsetMs);
       } else {
-        // 互动试演台：点击任意 0~6 档实时播放时停 + 全新符箓特效 + 招式横幅，并可切换剑修对比
+        // 互动试演台：点击任意 0~6 档实时播放时停 + PixelFX 大招样板，并可一键切换 PixelFX / 旧版特效 & 境界对比
         this.buildFxShowcaseBar();
       }
     } else if (mode === 'hero') {
@@ -680,7 +711,7 @@ export class BattleScene extends Container {
           this.arenaEngine.action = { start: baseNow, counter: false, tier: initSpell, foeId: this.engine.currentStage().foeId };
         }
         this.arenaEngine.qaFreezeNow = baseNow + offsetMs;
-        this.showCastBanner(initSpell);
+        this.showCastBanner(initSpell, params.get('phase') === 'still' && initSpell >= 4);
         this.arenaEngine.render(baseNow + offsetMs);
         this.buildHeroReviewBar();
       } else if (initSpell !== null) {
@@ -871,19 +902,21 @@ export class BattleScene extends Container {
 
     const scale = this.heroReviewSlowMo ? 0.35 : 1;
     const now = this.heroReviewSlowMo ? this.heroReviewVirtualNow : performance.now();
-    this.showCastBanner(tier);
     if (tier >= 4) {
       const freezeDur = [1150, 1360, 1580][tier - 4] ?? 1150;
+      this.showCastBanner(tier, true);
       this.arenaEngine.still = { start: now, duration: freezeDur, tier };
       soundEngine.sample('freeze', 0.65, 1);
       const tId = window.setTimeout(() => {
         this.arenaEngine.still = null;
+        this.showCastBanner(tier, false);
         const fireNow = this.heroReviewSlowMo ? this.heroReviewVirtualNow : performance.now();
         this.arenaEngine.action = { start: fireNow, counter: false, tier, foeId: this.engine.currentStage().foeId };
         soundEngine.attackHit(tier);
       }, Math.round(freezeDur / scale));
       this.heroReviewTimers.push(tId);
     } else {
+      this.showCastBanner(tier, false);
       this.arenaEngine.action = { start: now, counter: false, tier, foeId: this.engine.currentStage().foeId };
       soundEngine.attackHit(tier);
     }
@@ -1100,18 +1133,56 @@ export class BattleScene extends Container {
     drawStonePanel(bg, bx, by, bw, bh, { fill: 0x111a22, border: PALETTE.goldMid });
     bar.addChild(bg);
 
+    const realmNames = ['炼气', '筑基', '元婴', '化神'] as const;
+    const pfxBadge = this.arenaEngine.usePixelFxUlts ? '⚡ PixelFX 全 7 档统一像素特效（0~6档）' : '旧版矢量特效（对比）';
     const modeLabel = () =>
-      `特效验收台 · 当前流派：${this.engine.run.characterId === 'xuanfu' ? '玄符道（全新 7 档符箓道法）' : '灵光刃（原版 7 档剑阵对比）'}`;
-    const title = makeText(modeLabel(), 18, PALETTE.goldBright, { bold: true });
-    title.position.set(bx + 22, by + 16);
+      `特效验收台 · ${this.engine.run.characterId === 'xuanfu' ? `玄符道·${realmNames[this.engine.run.realm]} · ${pfxBadge}` : '灵光刃（原版 7 档剑阵）'}`;
+    const title = makeText(modeLabel(), 16, PALETTE.goldBright, { bold: true });
+    title.position.set(bx + 20, by + 17);
     bar.addChild(title);
 
+    const pfxToggleBtn = createButton({
+      w: 220,
+      h: 34,
+      label: this.arenaEngine.usePixelFxUlts ? '⚡ 当前：PixelFX（点切旧版）' : '○ 当前：旧版（点切 PixelFX）',
+      gold: this.arenaEngine.usePixelFxUlts,
+      accent: this.arenaEngine.usePixelFxUlts ? PALETTE.goldBright : PALETTE.ironEdge,
+      fontSize: 13,
+      rivets: false,
+      onClick: () => {
+        this.arenaEngine.usePixelFxUlts = !this.arenaEngine.usePixelFxUlts;
+        this.arenaEngine.still = null;
+        this.arenaEngine.action = null;
+        this.rebuild();
+        this.buildFxShowcaseBar();
+      },
+    });
+    pfxToggleBtn.position.set(bx + bw - 588, by + 12);
+    bar.addChild(pfxToggleBtn);
+
+    const realmBtn = createButton({
+      w: 138,
+      h: 34,
+      label: `境界：${realmNames[this.engine.run.realm]} ↻`,
+      accent: PALETTE.jade,
+      fontSize: 13,
+      rivets: false,
+      onClick: () => {
+        this.engine.run.realm = ((this.engine.run.realm + 1) % 4) as 0 | 1 | 2 | 3;
+        this.syncArenaMeta();
+        this.rebuild();
+        this.buildFxShowcaseBar();
+      },
+    });
+    realmBtn.position.set(bx + bw - 358, by + 12);
+    bar.addChild(realmBtn);
+
     const toggleBtn = createButton({
-      w: 224,
-      h: 36,
-      label: '⇄ 切换 玄符 / 剑修 对比',
+      w: 190,
+      h: 34,
+      label: '⇄ 玄符 / 剑修 对比',
       accent: PALETTE.cyan,
-      fontSize: 14,
+      fontSize: 13,
       rivets: false,
       onClick: () => {
         this.engine.run.characterId = this.engine.run.characterId === 'xuanfu' ? 'lingguang' : 'xuanfu';
@@ -1120,7 +1191,7 @@ export class BattleScene extends Container {
         this.buildFxShowcaseBar();
       },
     });
-    toggleBtn.position.set(bx + bw - 246, by + 12);
+    toggleBtn.position.set(bx + bw - 210, by + 12);
     bar.addChild(toggleBtn);
 
     const btnW = Math.floor((bw - 44 - 6 * 10) / 7);
@@ -1140,17 +1211,19 @@ export class BattleScene extends Container {
           this.arenaEngine.still = null;
           this.arenaEngine.action = null;
           const now = performance.now();
-          this.showCastBanner(tier);
           if (tier >= 4) {
             const freezeDur = tier === 6 ? 1150 : tier === 5 ? 950 : 820;
+            this.showCastBanner(tier, true);
             this.arenaEngine.still = { start: now, duration: freezeDur, tier };
             soundEngine.sample('freeze', 0.65, 1);
             window.setTimeout(() => {
               this.arenaEngine.still = null;
+              this.showCastBanner(tier, false);
               this.arenaEngine.action = { start: performance.now(), counter: false, tier, foeId: this.engine.currentStage().foeId };
               soundEngine.attackHit(tier);
             }, freezeDur);
           } else {
+            this.showCastBanner(tier, false);
             this.arenaEngine.action = { start: now, counter: false, tier, foeId: this.engine.currentStage().foeId };
             soundEngine.attackHit(tier);
           }
@@ -1383,6 +1456,7 @@ export class BattleScene extends Container {
   update(dtSec: number): void {
     const dt = Math.min(0.05, dtSec);
     this.elapsed += dt;
+    this.ascendRitual.update(dt);
     const now = performance.now();
 
     // 全屏弹窗遮挡时暂停战场渲染省电（结算黑幕期间驱动主角实时高清待机动画）
@@ -1630,9 +1704,31 @@ export class BattleScene extends Container {
         rebuild: () => this.rebuild(),
         onAdvanceStage: () => this.advanceStageWithCurtain(),
         onConfirmWash: () => { void this.performWashAnimated(); },
+        onStartCharmAscend: (offerIndex) => { void this.startCharmAscendFlow(offerIndex); },
         onBackHall: () => this.onBackHall(),
       });
     }
+  }
+
+  /** 启动黑市同名符箓「摇骰炼符 · 升阶仪式」全屏互动演出 */
+  private async startCharmAscendFlow(offerIndex: number): Promise<void> {
+    if (this.ascendRitual.isActive) return;
+    const st = this.engine.startCharmAscendRitual(offerIndex);
+    if (!st.ok || !st.spec || st.charmId === undefined) {
+      this.showToast(st.msg, 2.6);
+      return;
+    }
+    soundEngine.tick(2, true);
+    this.shopInspect = null;
+    this.modal = 'shop';
+    this.rebuild();
+
+    await this.ascendRitual.run(offerIndex, st.charmId, st.spec, {
+      onComplete: (res) => {
+        this.showToast(res.msg, 2.8);
+        this.rebuild();
+      },
+    });
   }
 
   private setFormulaAndNote(formula?: string | null, note?: string | null): void {
@@ -4068,7 +4164,7 @@ export class BattleScene extends Container {
 
     this.spawnStars(midCx, TALLY_STAGE_Y, tCfg.pBd, 20);
     this.showFinalDamageBanner(r.total, tier);
-    this.showCastBanner(tier);
+    if (tier < 4) this.showCastBanner(tier, false);
     this.buildArenaHudOnly();
     soundEngine.sound(216, 0.28, 0.091, 0.32);
     soundEngine.sound(1380, 0.38, 0.032, 0.92);
@@ -4083,14 +4179,16 @@ export class BattleScene extends Container {
     }
     await delay(315);
 
-    // 5. 后 3 档逐级太虚止时 / 九天剑域 / 万剑归墟时停！
+    // 5. 后 3 档逐级太虚止时 / 九天剑域 / 万剑归墟时停（时停期间大招铭文居中亮相于对战区正中央！）
     if (tier >= 4) {
       const dur = [1150, 1360, 1580][tier - 4] ?? 1150;
+      this.showCastBanner(tier, true);
       this.arenaEngine.still = { start: performance.now(), duration: dur, tier };
       soundEngine.playStillStart(tier, dur);
       await delay(dur);
       this.arenaEngine.pausedMs += dur;
       this.arenaEngine.still = null;
+      this.showCastBanner(tier, false);
     }
 
     // 6. 发动 7 档剑阵攻击与怪物受击大数字 + 10 妖各自专属反击与音效
@@ -4117,8 +4215,10 @@ export class BattleScene extends Container {
     if (outcome.score.bossReduced) this.showToast(`⚠ ${outcome.score.bossReduced}`, 2.5);
     else if (outcome.events.length) this.showToast(outcome.events[0], 2.5);
 
+    // 根据档位给 PixelFX 完整余韵时间（0~1 档干净利落，2~3 档炎柱/天雷充分舒展，4~6 档大招完整演绎烟尘与余爆！）
+    const postHoldMs = tier >= 6 ? 1280 : tier >= 4 ? 1020 : tier >= 2 ? 840 : 620;
     if (!outcome.enemyKilled) {
-      await delay(630);
+      await delay(Math.min(960, postHoldMs));
       this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
       soundEngine.counterSfx(stBefore.foeId);
       // 怪物反击命中的这一帧再扣道士血条并震动
@@ -4128,7 +4228,7 @@ export class BattleScene extends Container {
       this.showCounterText(`${stBefore.move}  −${fmtHp(outcome.playerDamageHalf)} 血`);
       await delay(495);
     } else {
-      await delay(610);
+      await delay(postHoldMs);
     }
 
     // 收尾复位火焰与横幅
@@ -4364,17 +4464,79 @@ export class BattleScene extends Container {
     });
   }
 
-  private showCastBanner(tier: number): void {
+  /**
+   * 展示招式横幅：
+   * - centered = true（4/5/6 档时停专用）：出现在对战区正中央，电影级墨金/玄色大号招式铭文亮相，克制高级、聚焦张力；
+   * - centered = false（攻击释放期间）：退回对战区顶栏紧凑铭牌，把整个对战区中心完全让给爆发特效！
+   */
+  private showCastBanner(tier: number, centered = false): void {
     const cfg = FINAL_TIERS[tier] || FINAL_TIERS[0];
     const a = ZONES.arena;
     this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
     const cx = a.x + a.w * 0.5;
+    const rawName = spellNameFor(this.engine.run.characterId, tier);
+    const killTag = KILL_TAGS[tier];
+
+    if (centered && tier >= 4) {
+      const cy = a.y + a.h * 0.5;
+      const wrap = new Container();
+      wrap.position.set(cx, cy);
+
+      // 横贯对战区中部的墨黑渐隐幕带 + 极细双道流光边线
+      const bandW = 660;
+      const bandH = 112;
+      const bg = new Graphics();
+      bg.rect(-bandW * 0.5, -bandH * 0.5, bandW, bandH).fill({ color: 0x050911, alpha: 0.72 });
+      bg.rect(-bandW * 0.64, -bandH * 0.5, bandW * 0.14, bandH).fill({ color: 0x050911, alpha: 0.34 });
+      bg.rect(bandW * 0.5, -bandH * 0.5, bandW * 0.14, bandH).fill({ color: 0x050911, alpha: 0.34 });
+      bg.rect(-bandW * 0.56, -bandH * 0.5, bandW * 1.12, 2).fill({ color: cfg.pBd, alpha: 0.92 });
+      bg.rect(-bandW * 0.56, bandH * 0.5 - 2, bandW * 1.12, 2).fill({ color: cfg.pBd, alpha: 0.92 });
+      bg.rect(-bandW * 0.36, -bandH * 0.5 + 6, bandW * 0.72, 1).fill({ color: 0xfff8d6, alpha: 0.35 });
+      bg.rect(-bandW * 0.36, bandH * 0.5 - 7, bandW * 0.72, 1).fill({ color: 0xfff8d6, alpha: 0.35 });
+      wrap.addChild(bg);
+
+      // 上方小巧必杀/超必杀朱金印签（加深底衬保证在黑日日冕/时钟高光前依然清晰锐利）
+      if (killTag) {
+        const tagSpaced = [...killTag].join(' ');
+        const tagTxt = makeText(`◆  ${tagSpaced}  ◆`, 15, cfg.pBd, { bold: true, stroke: 0x04070d });
+        tagTxt.anchor.set(0.5);
+        tagTxt.position.set(0, -32);
+        const tagPillW = Math.round(tagTxt.width + 26);
+        const tagBg = new Graphics();
+        tagBg.rect(-tagPillW * 0.5, -44, tagPillW, 24).fill({ color: 0x050911, alpha: 0.86 });
+        wrap.addChild(tagBg, tagTxt);
+      }
+
+      // 居中大号拉间距招式名（如「太 虚 镇 符」「九 宫 封 魔 阵」「万 符 归 墟」）
+      const spacedTitle = [...rawName].join(' ');
+      const titleTxt = makeText(spacedTitle, 44, cfg.top, { bold: true, stroke: 0x05080f });
+      titleTxt.anchor.set(0.5);
+      titleTxt.position.set(0, killTag ? 12 : 0);
+      wrap.addChild(titleTxt);
+
+      // 左右细长星芒装饰短线
+      const titleHalf = titleTxt.width * 0.5 + 26;
+      const deco = new Graphics();
+      deco.rect(-titleHalf - 56, (killTag ? 12 : 0) - 1, 44, 2).fill({ color: cfg.pBd, alpha: 0.85 });
+      deco.rect(titleHalf + 12, (killTag ? 12 : 0) - 1, 44, 2).fill({ color: cfg.pBd, alpha: 0.85 });
+      deco.rect(-titleHalf - 6, (killTag ? 12 : 0) - 3, 6, 6).fill({ color: 0xfff6cf });
+      deco.rect(titleHalf, (killTag ? 12 : 0) - 3, 6, 6).fill({ color: 0xfff6cf });
+      wrap.addChild(deco);
+
+      this.castBanner.addChild(wrap);
+      this.buildArenaHudOnly();
+      this.addSpring(wrap, 0.26, (q) => {
+        wrap.alpha = Math.min(1, q * 2.4);
+        wrap.scale.set(q < 0.58 ? lerp(1.26, 0.98, q / 0.58) : lerp(0.98, 1.0, (q - 0.58) / 0.42));
+      });
+      return;
+    }
+
     const cy = a.y + 42;
     const wrap = new Container();
     wrap.position.set(cx, cy);
 
-    const killTag = KILL_TAGS[tier];
-    const nameTxt = makeText(spellNameFor(this.engine.run.characterId, tier), 24, cfg.top, { bold: true, stroke: 0x091015 });
+    const nameTxt = makeText(rawName, 24, cfg.top, { bold: true, stroke: 0x091015 });
     nameTxt.anchor.set(0, 0.5);
     const lDia = makeText('◆', 18, cfg.pBd, { bold: true });
     lDia.anchor.set(0, 0.5);
@@ -4414,6 +4576,7 @@ export class BattleScene extends Container {
     rDia.position.set(ox + 14, 0);
     wrap.addChild(rDia);
     this.castBanner.addChild(wrap);
+    this.buildArenaHudOnly();
 
     this.addSpring(wrap, 0.22, (q) => {
       wrap.alpha = Math.min(1, q * 2);

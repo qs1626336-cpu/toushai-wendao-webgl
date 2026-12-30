@@ -12,7 +12,7 @@ import {
   PSEUDO_GRADES,
   RELICS,
   SCROLLS,
-  ascendChancePct,
+  ascendRitualSpec,
   boosted,
   charmDisplayDesc,
   charmGradeLabel,
@@ -25,6 +25,7 @@ import {
   nextCharmSlotCost,
   nextSlotCost,
   powerOf,
+  resolveOfferAscendEl,
   runPool,
   sellValue,
   spellNameFor,
@@ -99,6 +100,7 @@ export interface ModalHost {
   rebuild: () => void;
   onAdvanceStage: () => void;
   onConfirmWash: () => void;
+  onStartCharmAscend: (offerIndex: number) => void;
   onBackHall: () => void;
 }
 
@@ -175,7 +177,7 @@ export function makeMiniDie(
 }
 
 /** 符箓品阶与伪升阶配色（凡→绿 / 灵→紫 / 仙→金；伪紫→幻紫 / 伪金→锻金 / 伪神→赤红金） */
-function charmVisualTheme(tier: 0 | 1 | 2, ascended: boolean): { border: number; title: number; fill: number; badgeBg: number; badgeTxt: number } {
+export function charmVisualTheme(tier: 0 | 1 | 2, ascended: boolean): { border: number; title: number; fill: number; badgeBg: number; badgeTxt: number } {
   if (!ascended) {
     const col = [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][tier];
     return { border: col, title: col, fill: 0x151f26, badgeBg: 0x1d2b34, badgeTxt: col };
@@ -768,7 +770,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   // 顶部符箓架标题 + 左右两盏原版红灯笼 (`textures.bagua.lamp`)
   const openedCharmSlots = run.shopCharmSlots || 3;
   const s1Head = makeText(
-    `符箓货架（已开 ${openedCharmSlots} / 4 槽 · 重逢可赌升品 · 极低概率直出伪阶）`,
+    `符箓货架（已开 ${openedCharmSlots} / 4 槽 · 同名重逢摇骰升阶 · 极低概率直出稀世伪阶）`,
     16.5,
     0xf0c678,
     { bold: true },
@@ -837,7 +839,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     const isDirectPseudo = Boolean(offer.ascended);
     const isGambleAscend = !isDirectPseudo && ownedBase;
     const targetPseudoName = PSEUDO_GRADES[def.tier];
-    const gamblePct = ascendChancePct(def.tier, run);
+    const targetEl = resolveOfferAscendEl(offer);
     const vis = charmVisualTheme(def.tier, isDirectPseudo || isGambleAscend);
 
     const card = new Container();
@@ -864,9 +866,9 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     nm.position.set(68, 14);
     card.addChild(nm);
 
-    // 顶部右上角小徽标（稀世伪阶 / 重逢升品）
+    // 顶部右上角小徽标（稀世伪阶 / 摇骰升阶）
     if ((isDirectPseudo || isGambleAscend) && !offer.sold) {
-      const tagLabel = isDirectPseudo ? `稀世·${targetPseudoName}` : `升${targetPseudoName} ${gamblePct}%`;
+      const tagLabel = isDirectPseudo ? `稀世·${targetPseudoName}` : `摇骰升${targetPseudoName}`;
       const pill = makeText(tagLabel, 11.5, vis.badgeTxt, { bold: true });
       const pw = Math.ceil(pill.width) + 12;
       const bg = new Graphics();
@@ -877,9 +879,9 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     }
 
     const subText = isDirectPseudo
-      ? (ownedBase ? `${targetPseudoName}成品 · 买即稳升` : `${targetPseudoName}成品 · 1.5倍直购`)
+      ? (ownedBase ? `${targetPseudoName}成品 · 买即稳升` : `${targetPseudoName}成品 · 2倍直购`)
       : isGambleAscend
-        ? `${GRADES[def.tier]}→${targetPseudoName} · 仅此一次`
+        ? `凑3颗【${targetEl}】· 摇骰升${targetPseudoName}`
         : `${GRADES[def.tier]}符箓 · 点看详情`;
     const sub = makeText(subText, 12, isDirectPseudo || isGambleAscend ? vis.title : 0xdad4b5);
     sub.position.set(68, 42);
@@ -912,9 +914,9 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
         : run.coins >= offer.price;
 
     const btnLabel = offer.sold
-      ? (offer.failedAscend ? '升品未成' : '已售出')
+      ? (offer.failedAscend ? '升阶失败' : '已售出')
       : isGambleAscend
-        ? `${offer.price} 赌升${targetPseudoName}`
+        ? `${offer.price} 升级${targetPseudoName}`
         : isDirectPseudo && ownedBase
           ? `${offer.price} 稳升${targetPseudoName}`
           : `${offer.price} ${run.charms.length >= 3 ? '折抵替换' : '购买'}`;
@@ -930,7 +932,13 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       accent: isGambleAscend ? vis.border : isDirectPseudo ? vis.border : undefined,
       fontSize: 14.5,
       onClick: () => {
-        if (!ownedBase && run.charms.length >= 3) {
+        if (isGambleAscend) {
+          // 同名重逢升阶：先打开升级规则与摇骰说明确认弹窗，玩家明确规则后再进摇骰仪式！
+          soundEngine.tick(1);
+          host.setShopInspect({ kind: 'charm', offerIndex: idx });
+          host.setModal('shop_info');
+          host.rebuild();
+        } else if (!ownedBase && run.charms.length >= 3) {
           host.setPendingReplaceOfferIdx(idx);
           host.showToast('符槽已满，请点左侧任意旧符折抵替换！', 2.8);
           host.rebuild();
@@ -1186,8 +1194,18 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
   const shop = run.shop;
   if (!target || !shop) { host.setModal('shop'); return; }
 
-  const mw = 820;
-  const mh = target.kind === 'relic' ? 560 : 450;
+  const previewOffer = target.kind === 'charm' && target.offerIndex !== undefined ? shop.charms[target.offerIndex] : null;
+  const previewIsAscend = Boolean(
+    target.kind === 'charm' &&
+      typeof target.ownedSlot !== 'number' &&
+      previewOffer &&
+      !previewOffer.ascended &&
+      run.charms.includes(previewOffer.id) &&
+      !isCharmAscended(run, previewOffer.id),
+  );
+
+  const mw = 840;
+  const mh = target.kind === 'relic' ? 560 : previewIsAscend ? 530 : 450;
   const mx = (STAGE_W - mw) * 0.5;
   const my = (STAGE_H - mh) * 0.5;
 
@@ -1217,9 +1235,15 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
     const showAscended = isOwned ? ownedAsc : (isDirectPseudo || isGambleAscend);
     const vis = charmVisualTheme(def.tier, showAscended);
     const gradeTag = charmGradeLabel(def.tier, showAscended);
-    const gamblePct = ascendChancePct(def.tier, run);
+    const targetEl = offer ? resolveOfferAscendEl(offer) : '火';
+    const ritualSpec = isGambleAscend ? ascendRitualSpec(def.tier, targetEl, run) : null;
 
-    const h = makeText(showAscended ? `${def.name} · ${gradeTag}` : def.name, 26, vis.title, { bold: true });
+    const h = makeText(
+      isGambleAscend ? `${def.name} · 摇骰升阶【${PSEUDO_GRADES[def.tier]}】` : showAscended ? `${def.name} · ${gradeTag}` : def.name,
+      25,
+      vis.title,
+      { bold: true },
+    );
     h.position.set(mx + 26, my + 16);
     layer.addChild(h);
 
@@ -1230,29 +1254,86 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
     layer.addChild(sp);
 
     const infoHead = isGambleAscend
-      ? `重逢升品：${GRADES[def.tier]} → ${PSEUDO_GRADES[def.tier]} · 成功率 ${gamblePct}%（仅此一次，失败不退点）`
+      ? `同名重逢升阶：${GRADES[def.tier]} → ${PSEUDO_GRADES[def.tier]} · 消耗 ${offer!.price} 点（失败不退点）`
       : isDirectPseudo
-        ? `稀世${gradeTag}成品 · 售价 ${offer!.price} 点（无需赌概率）`
+        ? `稀世${gradeTag}成品 · 售价 ${offer!.price} 点（直接稳升，无需摇骰）`
         : `${gradeTag}符箓 · ${isOwned ? `回收 +${charmSellValue(cid, ownedAsc)} 点` : `${offer?.price ?? def.cost} 点（回收 +${charmSellValue(cid, false)} 点）`}`;
     const g1 = makeText(infoHead, 16, vis.title, { bold: true, wordWrapWidth: mw - 200 });
-    g1.position.set(mx + 168, my + 88);
+    g1.position.set(mx + 168, my + 84);
 
     const bodyText = isGambleAscend
-      ? `升品后效果：${charmDisplayDesc(cid, true)}\n当前效果：${def.desc}`
+      ? `升阶后效果：${charmDisplayDesc(cid, true)}\n当前效果：${def.desc}`
       : charmDisplayDesc(cid, showAscended);
-    const d1 = makeText(bodyText, 18.5, PALETTE.textCream, { wordWrapWidth: mw - 200 });
-    d1.position.set(mx + 168, my + 132);
+    const d1 = makeText(bodyText, 17.5, PALETTE.textCream, { wordWrapWidth: mw - 200 });
+    d1.position.set(mx + 168, my + 118);
     layer.addChild(g1, d1);
 
-    const demos = buildCharmDemoRows(host.textures, cid);
-    if (demos.length) {
-      const dg = new Graphics();
-      drawStonePanel(dg, mx + 36, my + 256, mw - 72, 108, { fill: 0x101a22, border: 0x35545e, rivets: false });
-      layer.addChild(dg);
-      demos.forEach((row, i) => {
-        row.position.set(mx + 60, my + 268 + i * 48);
-        layer.addChild(row);
-      });
+    if (isGambleAscend && ritualSpec) {
+      // 摇骰炼符规则专框（清晰告知目标五行、锁定重摇机制、基础次数与气运加赠，绝不展示抽象百分比）
+      const elCol = ELEM_COLORS[ritualSpec.targetEl];
+      const rx = mx + 36;
+      const ry = my + 244;
+      const rw = mw - 72;
+      const rh = 196;
+      const rg = new Graphics();
+      drawStonePanel(rg, rx, ry, rw, rh, { fill: 0x0f1921, border: elCol.gem, rivets: false });
+      rg.rect(rx + 2, ry + 2, rw - 4, 38).fill({ color: 0x16242f });
+      layer.addChild(rg);
+
+      const rTitle = makeText(`摇骰升阶规则 · 仅判定五行属性（不计点数）`, 16.5, 0xffdf80, { bold: true });
+      rTitle.position.set(rx + 18, ry + 10);
+      layer.addChild(rTitle);
+
+      // 左侧展示 3 枚纯五行色块图示（仅写五行字、绝不画点数，杜绝误以为要凑点数）
+      for (let k = 0; k < 3; k++) {
+        const tx = rx + 48 + k * 48;
+        const ty = ry + 104;
+        const tile = new Graphics();
+        tile.roundRect(tx - 19, ty - 19, 38, 38, 5).fill({ color: elCol.deep, alpha: 0.72 });
+        tile.roundRect(tx - 19, ty - 19, 38, 38, 5).stroke({ color: elCol.gem, width: 1.5, alpha: 0.85 });
+        const ch = makeText(ritualSpec.targetEl, 20, elCol.gem, { bold: true });
+        ch.anchor.set(0.5);
+        ch.position.set(tx, ty);
+        layer.addChild(tile, ch);
+      }
+      const elTag = makeText(`目标：凑齐 3 颗【${ritualSpec.targetEl}】`, 15.5, elCol.gem, { bold: true });
+      elTag.anchor.set(0.5, 0);
+      elTag.position.set(rx + 96, ry + 144);
+      layer.addChild(elTag);
+
+      // 右侧大白话逐条说明
+      const luckLine = ritualSpec.luckBonusRolls > 0
+        ? `摇骰机会：基础 ${ritualSpec.baseRolls} 次 + 【气运加赠 1 次】＝ 共 ${ritualSpec.totalRolls} 次！`
+        : `摇骰机会：共 ${ritualSpec.baseRolls} 次（提升气运可额外获赠 +1 次机会）`;
+      const rulesTxt = makeText(
+        `① 投入 ${ritualSpec.diceCount} 颗纯净五行灵骰，点击骰盅亲手摇骰。\n` +
+        `② 每次摇出的【${ritualSpec.targetEl}】行骰自动锁住发金光，未中杂骰继续重摇。\n` +
+        `③ 在次数用尽前凑齐 3 颗【${ritualSpec.targetEl}】即升阶成功，否则炼化失败。`,
+        15,
+        PALETTE.textCream,
+        { wordWrapWidth: rw - 216 },
+      );
+      rulesTxt.position.set(rx + 198, ry + 54);
+
+      const rollsTxt = makeText(
+        luckLine,
+        15.5,
+        ritualSpec.luckBonusRolls > 0 ? 0xffde6a : 0x9bd7c6,
+        { bold: true, wordWrapWidth: rw - 216 },
+      );
+      rollsTxt.position.set(rx + 198, ry + 148);
+      layer.addChild(rulesTxt, rollsTxt);
+    } else {
+      const demos = buildCharmDemoRows(host.textures, cid);
+      if (demos.length) {
+        const dg = new Graphics();
+        drawStonePanel(dg, mx + 36, my + 256, mw - 72, 108, { fill: 0x101a22, border: 0x35545e, rivets: false });
+        layer.addChild(dg);
+        demos.forEach((row, i) => {
+          row.position.set(mx + 60, my + 268 + i * 48);
+          layer.addChild(row);
+        });
+      }
     }
 
     if (isOwned) {
@@ -1273,20 +1354,20 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
     }
 
     const bBack = createButton({ w: 144, h: 46, label: '返回黑市', fontSize: 16, onClick: backShop });
-    bBack.position.set(mx + mw - (offer && !offer.sold ? 368 : 180), my + mh - 66);
+    bBack.position.set(mx + mw - (offer && !offer.sold ? 386 : 180), my + mh - 66);
     layer.addChild(bBack);
 
     if (offer && !offer.sold) {
       const full = !ownedBase && run.charms.length >= 3;
       const buyTxt = isGambleAscend
-        ? `赌升${PSEUDO_GRADES[def.tier]} (${offer.price}点·${gamblePct}%)`
+        ? `确认摇骰升级 (${offer.price}点)`
         : isDirectPseudo && ownedBase
           ? `稳升${PSEUDO_GRADES[def.tier]} (${offer.price}点)`
           : full
             ? `折抵替换 (${offer.price}点)`
             : `购买 (${offer.price}点)`;
       const bBuy = createButton({
-        w: 200,
+        w: 218,
         h: 46,
         label: buyTxt,
         gold: !isGambleAscend,
@@ -1294,7 +1375,9 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
         disabled: ownedBase && run.coins < offer.price,
         fontSize: 15,
         onClick: () => {
-          if (full) {
+          if (isGambleAscend) {
+            host.onStartCharmAscend(target.offerIndex!);
+          } else if (full) {
             host.setPendingReplaceOfferIdx(target.offerIndex!);
             host.showToast('符槽已满，请点左侧任意旧符折抵替换！', 2.8);
             backShop();
@@ -1309,7 +1392,7 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
           }
         },
       });
-      bBuy.position.set(mx + mw - 216, my + mh - 66);
+      bBuy.position.set(mx + mw - 234, my + mh - 66);
       layer.addChild(bBuy);
     }
   } else if (target.kind === 'scroll') {

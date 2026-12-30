@@ -393,22 +393,23 @@ test('rebalanced 8 charms: 五行归一, 缩地成寸, 乘胜追击, 藏锋诀, 
 });
 
 test('dual-track pseudo ascension & 4th shop charm slot', () => {
-  // 1. Fixed tier rates (45% / 33% / 25%), no pity counter, luck bonus & 60% hard cap
+  // 1. Dice-ritual exact tier probabilities (凡 5骰3次=47.75% / 灵 6骰2次=37.32% / 仙 5骰2次=25.09%), luck >= 1 grants +1 roll
   const rProb = freshRun('xuanfu', 0);
-  assert.equal(ascendChancePct(0, rProb), 45);
-  assert.equal(ascendChancePct(1, rProb), 33);
-  assert.equal(ascendChancePct(2, rProb), 25);
-  rProb.charms = [18]; // 紫气东来 +1 气运 (+10%)
-  assert.equal(ascendChancePct(0, rProb), 55);
-  assert.equal(ascendChancePct(1, rProb), 43);
-  assert.equal(ascendChancePct(2, rProb), 35);
-  rProb.charmMeta[18] = { level: 1 }; // 伪金·紫气东来 +2 气运 (+20%), capped at 60%
+  assert.equal(ascendChancePct(0, rProb), 47.75);
+  assert.equal(ascendChancePct(1, rProb), 37.32);
+  assert.equal(ascendChancePct(2, rProb), 25.09);
+  rProb.charms = [18]; // 紫气东来 +1 气运 -> 固定 +1 次额外摇骰
+  assert.equal(ascendChancePct(0, rProb), 66.58);
+  assert.equal(ascendChancePct(1, rProb), 63.35);
+  assert.equal(ascendChancePct(2, rProb), 47.75);
+  rProb.charmMeta[18] = { level: 1 }; // 伪金·紫气东来 +2 气运 -> 仍固定封顶 +1 次额外摇骰
   assert.equal(effectiveLuck(rProb), 2);
-  assert.equal(ascendChancePct(0, rProb), 60);
-  assert.equal(ascendChancePct(2, rProb), 45);
+  assert.equal(ascendChancePct(0, rProb), 66.58);
+  assert.equal(ascendChancePct(2, rProb), 47.75);
 
-  // 2. Track A duplicate gamble: fail -> no refund + slot consumed; success -> level=1
-  let roll = 0.99;
+  // 2. Track A duplicate dice ritual: fail -> no refund + slot consumed; success -> level=1
+  // ELEMENTS = ['金', '木', '水', '火', '土']; ascendEl='火' (idx 3 -> rng=0.7 hits 火, rng=0.0 hits 金)
+  let roll = 0.0;
   const eng = new GameEngine(() => roll);
   eng.startNewRun('xuanfu', 0);
   eng.run.pickedOpening = true;
@@ -424,26 +425,27 @@ test('dual-track pseudo ascension & 4th shop charm slot', () => {
   assert.equal(eng.run.coins, 135);
   assert.equal(eng.run.shop!.charms.length, 4);
 
-  // Put duplicate 仙品 天地共鸣 (id=9) on shelf and fail gamble (roll=0.99 > 25%)
-  eng.run.shop!.charms[0] = { id: 9, sold: false, price: CHARMS[9].cost };
+  // Put duplicate 仙品 天地共鸣 (id=9, target 火) on shelf and fail all dice rolls (roll=0.0 -> all 金)
+  eng.run.shop!.charms[0] = { id: 9, sold: false, ascendEl: '火', price: CHARMS[9].cost };
   const failRes = eng.buyShopCharm(0);
   assert.equal(failRes.ok, true);
   assert.equal(failRes.ascendedHit, false);
   assert.equal(eng.run.coins, 135 - 26); // no refund
   assert.equal(eng.run.shop!.charms[0].sold, true);
+  assert.equal(eng.run.shop!.charms[0].failedAscend, true);
   assert.equal(isCharmAscended(eng.run, 9), false);
 
-  // Succeed on next duplicate gamble (roll=0.01 < 25%)
-  roll = 0.01;
-  eng.run.shop!.charms[1] = { id: 9, sold: false, price: CHARMS[9].cost };
+  // Succeed on next duplicate dice ritual (roll=0.7 -> all 火 -> instant 5/3!)
+  roll = 0.7;
+  eng.run.shop!.charms[1] = { id: 9, sold: false, ascendEl: '火', price: CHARMS[9].cost };
   const hitRes = eng.buyShopCharm(1);
   assert.equal(hitRes.ok, true);
   assert.equal(hitRes.ascendedHit, true);
   assert.equal(isCharmAscended(eng.run, 9), true);
 
-  // 3. Track B rare direct pseudo offer (1.5x price): buy directly without gambling
+  // 3. Track B rare direct pseudo offer (2.0x price): buy directly without dice ritual
   eng.run.shop!.charms[2] = { id: 16, sold: false, ascended: true, price: pseudoPrice(CHARMS[16].cost) };
-  assert.equal(pseudoPrice(CHARMS[16].cost), 39);
+  assert.equal(pseudoPrice(CHARMS[16].cost), 52);
   const bRes = eng.buyShopCharm(2);
   assert.equal(bRes.ok, true);
   assert.equal(isCharmAscended(eng.run, 16), true);

@@ -1,0 +1,22 @@
+import type { PixelFXModule } from '../core/index.js';
+
+export const magicCircleCast: PixelFXModule;
+export const manaBurst: PixelFXModule;
+export const portal: PixelFXModule;
+export const runeCircle: PixelFXModule;
+export const starFall: PixelFXModule;
+export const timeStop: PixelFXModule;
+export const bigExp: PixelFXModule;
+export const implosion: PixelFXModule;
+export const plasmaExp: PixelFXModule;
+export const fireRing: PixelFXModule;
+export const fireTornado: PixelFXModule;
+export const flamePillar: PixelFXModule;
+export const holyPillar: PixelFXModule;
+export const smite: PixelFXModule;
+export const sunburst: PixelFXModule;
+export const groundSlam: PixelFXModule;
+export const lightning: PixelFXModule;
+export const blackHole: PixelFXModule;
+export const darkExp: PixelFXModule;
+export const eclipse: PixelFXModule;

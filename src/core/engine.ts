@@ -1,5 +1,7 @@
 import type {
   AchievementDef,
+  AscendRitualSpec,
+  AscendRollStep,
   BattleState,
   CalcHandResult,
   CharacterId,
@@ -19,9 +21,10 @@ import { rollCappedDebuffs, rollChance } from './rng';
 import {
   CHARMS,
   CLEAR_STAGE,
+  ELEMENTS,
   RELICS,
   SCROLLS,
-  ascendChancePct,
+  ascendRitualSpec,
   calcHand,
   charmGradeLabel,
   charmSellValue,
@@ -37,6 +40,7 @@ import {
   nextCharmSlotCost,
   nextSlotCost,
   powerOf,
+  resolveOfferAscendEl,
   runPool,
   sellValue,
   shopCharmOffers,
@@ -826,6 +830,85 @@ export class GameEngine {
     return shop;
   }
 
+  /** 轨 A：启动同名符箓摇骰升阶仪式（立即扣点并锁定该货架格，防刷新悔棋） */
+  startCharmAscendRitual(offerIdx: number): {
+    ok: boolean;
+    msg: string;
+    charmId?: number;
+    offerIdx?: number;
+    spec?: AscendRitualSpec;
+  } {
+    const shop = this.run.shop;
+    if (!shop) return { ok: false, msg: '黑市未开启' };
+    const offer = shop.charms[offerIdx];
+    if (!offer || offer.sold) return { ok: false, msg: '该符箓已售罄' };
+    const def = CHARMS[offer.id];
+    if (!this.run.charms.includes(offer.id)) return { ok: false, msg: '未持有同名符箓' };
+    if (isCharmAscended(this.run, offer.id)) return { ok: false, msg: `【${def.name}】已达最高伪升阶` };
+    if (offer.ascended) return { ok: false, msg: '稀世成品可直接稳升，无需摇骰' };
+    if (this.run.coins < offer.price) return { ok: false, msg: `购买点不足（需 ${offer.price} 点）` };
+
+    this.run.coins -= offer.price;
+    offer.sold = true;
+    offer.failedAscend = true; // 默认未成，待摇出目标后改为 false
+    const targetEl = resolveOfferAscendEl(offer);
+    const spec = ascendRitualSpec(def.tier, targetEl, this.run);
+    this.persist();
+    return {
+      ok: true,
+      msg: `开启【${def.name}】摇骰升阶仪式`,
+      charmId: offer.id,
+      offerIdx,
+      spec,
+    };
+  }
+
+  /** 轨 A：执行一轮炼符摇骰（自动保留已锁定的目标五行骰，只摇剩余杂骰） */
+  rollCharmAscendDice(spec: AscendRitualSpec, lockedCount: number, rollIndex: number): AscendRollStep {
+    const rollCount = Math.max(0, spec.diceCount - lockedCount);
+    const dice: Die[] = [];
+    const matchedIndices: number[] = [];
+    for (let i = 0; i < rollCount; i++) {
+      const el = ELEMENTS[Math.floor(this.rng() * ELEMENTS.length)];
+      const n = 1 + Math.floor(this.rng() * 6);
+      dice.push({ id: `asc-${rollIndex}-${i}-${el}-${n}`, el, n });
+      if (el === spec.targetEl) matchedIndices.push(i);
+    }
+    const newLockedCount = Math.min(spec.diceCount, lockedCount + matchedIndices.length);
+    const succeeded = newLockedCount >= spec.targetCount;
+    const isLuckRoll = rollIndex > spec.baseRolls;
+    const rollsLeft = Math.max(0, spec.totalRolls - rollIndex);
+    return { dice, matchedIndices, newLockedCount, succeeded, isLuckRoll, rollsLeft };
+  }
+
+  /** 轨 A：结算摇骰升阶结果并持久化 */
+  finishCharmAscendRitual(
+    offerIdx: number,
+    charmId: number,
+    succeeded: boolean,
+  ): { ok: boolean; msg: string; ascendedHit: boolean } {
+    const def = CHARMS[charmId];
+    const offer = this.run.shop?.charms[offerIdx];
+    if (succeeded) {
+      const meta = (this.run.charmMeta[charmId] = this.run.charmMeta[charmId] || {});
+      meta.level = 1;
+      if (offer) offer.failedAscend = false;
+      this.persist();
+      return {
+        ok: true,
+        ascendedHit: true,
+        msg: `升阶成功！【${def.name}】晋升为【${charmGradeLabel(def.tier, true)}】！`,
+      };
+    }
+    if (offer) offer.failedAscend = true;
+    this.persist();
+    return {
+      ok: true,
+      ascendedHit: false,
+      msg: `升阶失败，【${def.name}】未能突破（购买点不予返还）`,
+    };
+  }
+
   buyShopCharm(offerIdx: number, replaceCharmId?: number): { ok: boolean; msg: string; ascendedHit?: boolean } {
     const shop = this.run.shop;
     if (!shop) return { ok: false, msg: '黑市未开启' };
@@ -835,7 +918,7 @@ export class GameEngine {
     const def = CHARMS[offer.id];
     const alreadyOwned = this.run.charms.includes(offer.id);
 
-    // 情况 1 & 2：刷到已持有同名符箓（轨 A 原价赌升品 / 轨 B 1.5 倍直出伪阶成品稳升）
+    // 情况 1 & 2：刷到已持有同名符箓（轨 A 摇骰升阶 / 轨 B 2.0 倍直出稀世伪阶稳升）
     if (alreadyOwned) {
       if (isCharmAscended(this.run, offer.id)) {
         return { ok: false, msg: `【${def.name}】已达最高伪升阶` };
@@ -843,41 +926,34 @@ export class GameEngine {
       if (this.run.coins < offer.price) {
         return { ok: false, msg: `购买点不足（需 ${offer.price} 点）` };
       }
-      this.run.coins -= offer.price;
-      offer.sold = true;
 
       if (offer.ascended) {
-        // 轨 B 伪阶成品直升：100% 稳升，不消耗全局失败保底
+        this.run.coins -= offer.price;
+        offer.sold = true;
         const meta = (this.run.charmMeta[offer.id] = this.run.charmMeta[offer.id] || {});
         meta.level = 1;
         this.persist();
         return {
           ok: true,
           ascendedHit: true,
-          msg: `奇遇直升！【${def.name}】晋升为【${charmGradeLabel(def.tier, true)}】！`,
+          msg: `稀世直升！【${def.name}】晋升为【${charmGradeLabel(def.tier, true)}】！`,
         };
       }
 
-      // 轨 A 重逢赌升品：固定概率（凡 45% / 紫 33% / 金 25%，无保底），仅此 1 次机会，失败不返钱
-      const pct = ascendChancePct(def.tier, this.run);
-      const hit = this.rng() * 100 < pct;
-      if (hit) {
-        const meta = (this.run.charmMeta[offer.id] = this.run.charmMeta[offer.id] || {});
-        meta.level = 1;
-        this.persist();
-        return {
-          ok: true,
-          ascendedHit: true,
-          msg: `升品成功（${pct}%）！【${def.name}】晋升为【${charmGradeLabel(def.tier, true)}】！`,
-        };
+      // 无界面直接调用时，完整按轨 A 摇骰炼符规则同步执行
+      const st = this.startCharmAscendRitual(offerIdx);
+      if (!st.ok || !st.spec || st.charmId === undefined) return { ok: false, msg: st.msg };
+      let locked = 0;
+      let hit = false;
+      for (let r = 1; r <= st.spec.totalRolls; r++) {
+        const step = this.rollCharmAscendDice(st.spec, locked, r);
+        locked = step.newLockedCount;
+        if (step.succeeded) {
+          hit = true;
+          break;
+        }
       }
-      offer.failedAscend = true;
-      this.persist();
-      return {
-        ok: true,
-        ascendedHit: false,
-        msg: `升品未成（${pct}%），购买点不予返还`,
-      };
+      return this.finishCharmAscendRitual(offerIdx, st.charmId, hit);
     }
 
     // 情况 3：购入未持有的新符（普通或 1.5 倍直出伪阶成品）

@@ -1,4 +1,11 @@
-import { Container, type DestroyOptions, type FederatedPointerEvent, Graphics, Sprite, Texture } from 'pixi.js';
+import {
+  Container,
+  type DestroyOptions,
+  Graphics,
+  Sprite,
+  Texture,
+  VideoSource,
+} from 'pixi.js';
 import type { GameEngine } from '../core/engine';
 import { ACHIEVEMENTS } from '../core/achievements';
 import type { GameTextures, TitleTextures } from './assets';
@@ -7,94 +14,66 @@ import { PALETTE, createButton, drawStonePanel, makeText } from './theme';
 import { renderTutorialOverlay } from './modals';
 import { soundEngine } from '../audio/sound';
 
-interface MapleLeaf {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  rot: number;
-  vrot: number;
-  phase: number;
-  col: number;
-  sz: number;
-}
-
-interface WaveRibbon {
-  src: CanvasImageSource;
-  w: number;
-  h: number;
-  pad: number;
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  tex: Texture;
-  sprite: Sprite;
-  mode: 'bottomLeftRoot' | 'rightRoot';
-}
-
-interface GlowLight {
-  sp: Sprite;
-  baseAlpha: number;
-  ampAlpha: number;
-  baseSx: number;
-  baseSy: number;
-  ampScale: number;
-  speed: number;
-  phase: number;
-}
-
-interface DeviceOrientationEventWithPerm {
-  requestPermission?: () => Promise<'granted' | 'denied'>;
-}
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+const easeInOutQuad = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 
 /**
- * 1620 × 818 全屏动态主标题封面（精确 1:1 复原 9 层原画拆件）：
- * - 标题绝对固定不晃，叠真实 Alpha 遮罩流金扫光光泽
- * - 两缕仙气严格还原原画层次：仙气2（左下）置于道士与石灯笼之后，仙气1（右上）置于道士右袖之前，根部钉死、飘尾柔波微流
- * - 桌面鼠标 + 手机陀螺仪显著三层景深视差，无触发时完全静止不乱晃
- * - 远处魔宫殿宇灯火、魔尊紫星、幽冥传送门与明月分层呼吸光效
- * - 原画按钮带清晰「被摁下去」物理下沉压实手感
+ * 1620 × 818 全屏动态视频封面主界面：
+ * 1. 进入即全屏无遮挡循环播放像素动态封面视频（`./assets/title/cover.mp4`，硬件解码、单纹理低显存），底部仅展示克制的引导点击提示；
+ * 2. 玩家轻点任意处（或按空格/回车）后，解锁音频并触发二段式仪式揭幕：
+ *    - 阶段 A（0.00~0.85s）：黑色半透明遮罩缓缓浮现，压暗动态背景提升层次感；
+ *    - 阶段 B（0.55~1.48s）：主标题「投骰问道」（附流金扫光）与三枚原画按钮依次柔和浮现；
+ * 3. 离开封面进入仙府/对战时自动暂停视频，零后台性能开销；返回封面时平滑恢复循环播放。
  */
+interface CoverVideoSlot {
+  el: HTMLVideoElement;
+  source: VideoSource | null;
+  tex: Texture | null;
+  sprite: Sprite | null;
+  ready: boolean;
+}
+
 export class TitleScene extends Container {
-  private stageWrap = new Container();
-  private bgWrap = new Container();
-  private midWrap = new Container();
-  private fgWrap = new Container();
-  private uiLayer = new Container();
+  private bgLayer = new Container();
+  private crtOverlay = new Container();
+  private darkVeil = new Container();
+  private promptWrap = new Container();
+  private introHitZone = new Graphics();
+  private logoWrap = new Container();
+  private buttonsWrap = new Container();
+  private loadingPillLayer = new Container();
   private modalLayer = new Container();
 
-  private fgFx = new Graphics();
+  private videoSlots: [CoverVideoSlot | null, CoverVideoSlot | null] = [null, null];
+  private activeSlot: 0 | 1 = 0;
+  private crossfading = false;
+  private crossfadeT = 0;
+  private initialFade = 0;
+  private videoActive = true;
 
-  private glowLights: GlowLight[] = [];
+  private crtGlitchBar: Graphics | null = null;
+  private glitchCooldown = 3.6;
+  private glitchActive = 0;
+
   private logoSheenSp: Sprite | null = null;
   private logoCenterX = 464 + 706 * 0.5;
   private logoCenterY = 117 + 355 * 0.5;
   private logoW = 706;
-  private logoH = 355;
 
-  private mist1Wave: WaveRibbon | null = null;
-  private mist2Wave: WaveRibbon | null = null;
-  private mistTickAccum = 0;
-
-  private leaves: MapleLeaf[] = [];
+  private promptTextNode: ReturnType<typeof makeText> | null = null;
 
   private engine: GameEngine;
   private coreTextures: GameTextures | null = null;
   private onEnterHall: () => void;
   private onOpenTutorial: () => void;
-  private loadingPillLayer = new Container();
+  private onMenuRevealed?: () => void;
 
   private elapsed = 0;
-  private targetPx = 0;
-  private targetPy = 0;
-  private curPx = 0;
-  private curPy = 0;
-
-  // 手机陀螺仪视差状态（记录首次稳定握持姿态为中立原点）
-  private gyroEnabled = false;
-  private gyroBaseX: number | null = null;
-  private gyroBaseY: number | null = null;
-  private gyroListenerBound: ((ev: DeviceOrientationEvent) => void) | null = null;
-  private gyroPermRequested = false;
+  private coverPhase: 'intro' | 'revealing' | 'menu' = 'intro';
+  private revealT = 0;
+  private sheenBaseOffset = 0;
+  private keyListenerBound: ((ev: KeyboardEvent) => void) | null = null;
 
   private activeModal: null | 'tutorial' | 'achievements' = null;
   private tutorialStep = 0;
@@ -102,129 +81,78 @@ export class TitleScene extends Container {
   constructor(
     engine: GameEngine,
     titleTex: TitleTextures,
-    callbacks: { onEnterHall: () => void; onOpenTutorial: () => void },
+    callbacks: { onEnterHall: () => void; onOpenTutorial: () => void; onMenuRevealed?: () => void },
   ) {
     super();
     this.engine = engine;
     this.onEnterHall = callbacks.onEnterHall;
     this.onOpenTutorial = callbacks.onOpenTutorial;
+    this.onMenuRevealed = callbacks.onMenuRevealed;
 
-    this.addChild(this.stageWrap, this.uiLayer, this.loadingPillLayer, this.modalLayer);
+    this.bgLayer.pivot.set(STAGE_W * 0.5, STAGE_H * 0.5);
+    this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5);
 
-    // 1.07× 过扫保护，支持更明显的三层景深视差而不露任何黑边
-    const OVERSCAN = 1.07;
-    const setupDepthWrap = (wrap: Container) => {
-      wrap.pivot.set(STAGE_W * 0.5, STAGE_H * 0.5);
-      wrap.position.set(STAGE_W * 0.5, STAGE_H * 0.5);
-      wrap.scale.set(OVERSCAN);
-      this.stageWrap.addChild(wrap);
-    };
-    setupDepthWrap(this.bgWrap);
-    setupDepthWrap(this.midWrap);
-    setupDepthWrap(this.fgWrap);
+    this.addChild(
+      this.bgLayer,
+      this.crtOverlay,
+      this.darkVeil,
+      this.promptWrap,
+      this.logoWrap,
+      this.buttonsWrap,
+      this.introHitZone,
+      this.loadingPillLayer,
+      this.modalLayer,
+    );
 
-    const t = titleTex;
+    // 1. 纯净深夜垫底（彻底去掉旧版 bg.webp，绝不会出现旧明月重影）
+    const fallbackFill = new Graphics();
+    fallbackFill.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x070c12 });
+    this.bgLayer.addChild(fallbackFill);
 
-    // 柔和径向辉光贴图（平滑高斯衰减到 0，彻底消除硬边色环/塑料椭圆感）
-    const moonGlowTex = this.createRadialGlowTex('rgba(232,248,255,1)', 'rgba(122,196,255,0.42)', 'rgba(64,132,224,0)');
-    const goldGlowTex = this.createRadialGlowTex('rgba(255,244,196,1)', 'rgba(255,168,54,0.44)', 'rgba(255,112,24,0)');
-    const purpleGlowTex = this.createRadialGlowTex('rgba(255,226,255,1)', 'rgba(176,78,255,0.46)', 'rgba(104,30,196,0)');
-    const lampGlowTex = this.createRadialGlowTex('rgba(255,232,162,1)', 'rgba(255,136,42,0.48)', 'rgba(220,76,18,0)');
+    // 2. 硬件解码循环封面视频（内存 Blob 预缓冲防循环卡顿 + object-fit: cover 铺满 1620 × 818）
+    this.initCoverVideo();
 
-    const addGlow = (
-      parent: Container,
-      tex: Texture,
-      x: number,
-      y: number,
-      rx: number,
-      ry: number,
-      baseAlpha: number,
-      ampAlpha: number,
-      ampScale: number,
-      speed: number,
-      phase: number,
-    ) => {
-      const sp = new Sprite(tex);
-      sp.anchor.set(0.5);
-      sp.position.set(x, y);
-      sp.blendMode = 'add';
-      const baseSx = (rx * 2) / tex.width;
-      const baseSy = (ry * 2) / tex.height;
-      sp.scale.set(baseSx, baseSy);
-      sp.alpha = baseAlpha;
-      parent.addChild(sp);
-      this.glowLights.push({ sp, baseAlpha, ampAlpha, baseSx, baseSy, ampScale, speed, phase });
-    };
+    // 2b. 极淡复古像素显像管扫描线 + 偶发微弱故障扫带（克制不破坏中式修仙意境）
+    this.initSubtleCrtOverlay();
 
-    // 1. 远景层（背景.png：夜空明月群山）+ 柔和明月清辉呼吸
-    const bgSp = new Sprite(t.bg);
-    bgSp.position.set(0, -1.5);
-    this.bgWrap.addChild(bgSp);
-    // 明月居中清辉（外漫射 + 内冷月华）
-    addGlow(this.bgWrap, moonGlowTex, 730, 96, 175, 175, 0.2, 0.16, 0.08, 1.15, 0);
-    addGlow(this.bgWrap, moonGlowTex, 730, 96, 78, 78, 0.22, 0.18, 0.05, 1.15, 0.3);
+    // 3. 黑色半透明遮罩层（点击引导后缓慢浮现，初始 alpha = 0）
+    const veilRect = new Graphics();
+    veilRect.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x04080f, alpha: 0.56 });
+    const centerVignette = new Sprite(
+      this.createRadialShadeTex('rgba(4,8,15,0.42)', 'rgba(4,8,15,0.18)', 'rgba(4,8,15,0)'),
+    );
+    centerVignette.anchor.set(0.5);
+    centerVignette.position.set(STAGE_W * 0.5, STAGE_H * 0.48);
+    centerVignette.width = 1320;
+    centerVignette.height = 760;
+    this.darkVeil.addChild(veilRect, centerVignette);
+    this.darkVeil.alpha = 0;
+    this.darkVeil.visible = false;
 
-    // 2. 中景层（中景.png：魔尊、古刹魔宫、瀑布、右下幽冥紫门）+ 魔宫/紫星/传送门柔光呼吸
-    const midSp = new Sprite(t.mid);
-    midSp.position.set(94, -1.5);
-    this.midWrap.addChild(midSp);
+    // 4. 初入封面底部引导点击提示（柔和底部暗渐层托底，绝不套硬框）
+    const bottomGradTex = this.createBottomFadeTex();
+    const bottomGrad = new Sprite(bottomGradTex);
+    bottomGrad.position.set(0, STAGE_H - 160);
+    bottomGrad.width = STAGE_W;
+    bottomGrad.height = 160;
+    this.promptWrap.addChild(bottomGrad);
 
-    // 2a. 魔尊胸口紫星核心 + 头顶金环三处星芒（坐标精确对应原画高光点）
-    addGlow(this.midWrap, purpleGlowTex, 1351, 234, 88, 88, 0.34, 0.26, 0.12, 2.0, 0);
-    addGlow(this.midWrap, goldGlowTex, 1382, 32, 34, 34, 0.22, 0.24, 0.14, 2.5, 0.0);
-    addGlow(this.midWrap, goldGlowTex, 1278, 174, 30, 30, 0.2, 0.22, 0.14, 2.5, 1.6);
-    addGlow(this.midWrap, goldGlowTex, 1507, 153, 30, 30, 0.2, 0.22, 0.14, 2.5, 3.1);
+    const pTxt = makeText('✦   点击任意处 · 开启问道   ✦', 22, 0xfff0c2, {
+      bold: true,
+      stroke: 0x070d14,
+    });
+    pTxt.anchor.set(0.5);
+    pTxt.position.set(STAGE_W * 0.5, STAGE_H - 64);
+    this.promptTextNode = pTxt;
+    this.promptWrap.addChild(pTxt);
 
-    // 2b. 远处魔宫殿宇暖金灯火呼吸（精确对准各殿檐与亮窗）
-    addGlow(this.midWrap, goldGlowTex, 1388, 350, 140, 64, 0.24, 0.22, 0.08, 1.55, 0.0); // 主魔宫金顶大殿
-    addGlow(this.midWrap, goldGlowTex, 1468, 378, 82, 42, 0.18, 0.18, 0.08, 1.65, 1.0);  // 主殿右侧飞檐
-    addGlow(this.midWrap, goldGlowTex, 1252, 384, 78, 38, 0.2, 0.18, 0.08, 1.6, 1.9);   // 左侧偏殿
-    addGlow(this.midWrap, goldGlowTex, 1178, 412, 64, 32, 0.18, 0.16, 0.07, 1.7, 2.8);  // 瀑布左上方殿阁
-    addGlow(this.midWrap, goldGlowTex, 1006, 558, 92, 42, 0.22, 0.2, 0.08, 1.5, 0.7);   // 中下山腰亮殿
-    addGlow(this.midWrap, goldGlowTex, 1116, 580, 56, 28, 0.18, 0.16, 0.07, 1.75, 2.3); // 廊桥左侧小阁
-    addGlow(this.midWrap, goldGlowTex, 1546, 362, 54, 38, 0.16, 0.15, 0.07, 1.65, 3.4); // 右侧高塔
-
-    // 2c. 右下幽冥紫门呼吸流光
-    addGlow(this.midWrap, purpleGlowTex, 1474, 686, 112, 112, 0.28, 0.24, 0.1, 1.9, 1.1);
-
-    // 3. 前景层：严格按原画效果图前后遮挡——仙气2（左下）在道士与石灯笼之后，仙气1（右上）在道士右袖之前！
-    this.mist2Wave = this.createWaveRibbon(t.mist2, 43, 447, 'rightRoot');
-    if (this.mist2Wave) this.fgWrap.addChild(this.mist2Wave.sprite);
-
-    const fgSp = new Sprite(t.fg);
-    fgSp.position.set(0, 3);
-    this.fgWrap.addChild(fgSp);
-
-    this.mist1Wave = this.createWaveRibbon(t.mist1, 292, 272, 'bottomLeftRoot');
-    if (this.mist1Wave) this.fgWrap.addChild(this.mist1Wave.sprite);
-
-    // 前景石灯笼火光柔光呼吸
-    addGlow(this.fgWrap, lampGlowTex, 39, 616, 74, 74, 0.28, 0.16, 0.07, 3.4, 0.4);
-    this.fgWrap.addChild(this.fgFx);
-
-    // 4. 飘落红枫叶粒子（左上枫树自然慢飘）
-    const leafCols = [0xe84b2c, 0xff6e38, 0xc73022, 0xff9248];
-    for (let i = 0; i < 12; i++) {
-      this.leaves.push({
-        x: (i * 97) % 600,
-        y: (i * 67) % STAGE_H,
-        vx: 13 + (i % 4) * 4.5,
-        vy: 15 + (i % 5) * 3.5,
-        rot: i * 0.7,
-        vrot: 0.85 + (i % 3) * 0.35,
-        phase: i * 1.1,
-        col: leafCols[i % leafCols.length],
-        sz: i % 3 === 0 ? 5 : 4,
-      });
-    }
-
-    // 5. 主标题 Logo（「投骰问道」绝对固定不晃 + 柔边渐层流金光泽扫光）
-    const logoSp = new Sprite(t.logo);
+    // 5. 主标题 Logo（「投骰问道」+ 柔边渐层流金光泽扫光）
+    const logoSp = new Sprite(titleTex.logo);
     logoSp.anchor.set(0.5);
     logoSp.position.set(this.logoCenterX, this.logoCenterY);
-    this.uiLayer.addChild(logoSp);
+    this.logoWrap.addChild(logoSp);
 
-    const logoMaskSp = new Sprite(t.logo);
+    const logoMaskSp = new Sprite(titleTex.logo);
     logoMaskSp.anchor.set(0.5);
     logoMaskSp.position.set(this.logoCenterX, this.logoCenterY);
 
@@ -239,53 +167,240 @@ export class TitleScene extends Container {
     const sheenWrap = new Container();
     sheenWrap.addChild(sheenSp);
     sheenWrap.mask = logoMaskSp;
-    this.uiLayer.addChild(logoMaskSp, sheenWrap);
+    this.logoWrap.addChild(logoMaskSp, sheenWrap);
 
-    // 6. 三枚原画按钮（精准 1:1 复原效果图坐标 + 物理按下效果）
-    this.addPosterButton(t.btnStart, 684 + 263 * 0.5, 473 + 80 * 0.5, 0xffcf60, () => {
+    this.logoWrap.alpha = 0;
+    this.logoWrap.visible = false;
+
+    // 6. 三枚原画按钮（精准 1:1 复原坐标 + 物理按下手感，初始隐藏待揭幕）
+    this.addPosterButton(titleTex.btnStart, 684 + 263 * 0.5, 473 + 80 * 0.5, 0xffcf60, () => {
       soundEngine.unlock();
       soundEngine.sample('charm', 0.55, 1.12);
       soundEngine.tick(4, true);
       this.onEnterHall();
     });
 
-    this.addPosterButton(t.btnGuide, 682 + 132 * 0.5, 556 + 73 * 0.5, 0xff7050, () => {
+    this.addPosterButton(titleTex.btnGuide, 682 + 132 * 0.5, 556 + 73 * 0.5, 0xff7050, () => {
       soundEngine.unlock();
       soundEngine.tick(2, true);
       this.onOpenTutorial();
     });
 
-    this.addPosterButton(t.btnAch, 815 + 132 * 0.5, 556 + 73 * 0.5, 0xff7050, () => {
+    this.addPosterButton(titleTex.btnAch, 815 + 132 * 0.5, 556 + 73 * 0.5, 0xff7050, () => {
       soundEngine.unlock();
       soundEngine.tick(2, true);
       this.activeModal = 'achievements';
       this.rebuildModal();
     });
 
-    // 7. 桌面鼠标视差 + 手机陀螺仪视差（无输入时保持 0,0 绝对静止不乱晃）
-    this.eventMode = 'static';
-    this.on('pointermove', (e: FederatedPointerEvent) => {
-      if (this.activeModal) return;
-      if (e.pointerType === 'touch') return; // 触屏交由陀螺仪控制
-      const local = this.toLocal(e.global);
-      this.targetPx = Math.max(-1, Math.min(1, (local.x - STAGE_W * 0.5) / (STAGE_W * 0.5)));
-      this.targetPy = Math.max(-1, Math.min(1, (local.y - STAGE_H * 0.5) / (STAGE_H * 0.5)));
-    });
-    this.on('pointerout', () => {
-      if (!this.gyroEnabled) {
-        this.targetPx = 0;
-        this.targetPy = 0;
-      }
-    });
-    this.on('pointerdown', () => {
-      this.tryRequestGyroPermission();
+    this.buttonsWrap.alpha = 0;
+    this.buttonsWrap.visible = false;
+    this.buttonsWrap.interactiveChildren = false;
+
+    // 7. 全屏首次点击捕获层（引导点击 → 触发慢显遮罩与标题按钮）
+    this.introHitZone.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0xffffff, alpha: 0.001 });
+    this.introHitZone.eventMode = 'static';
+    this.introHitZone.cursor = 'pointer';
+    this.introHitZone.on('pointerup', () => {
+      this.triggerMenuReveal();
     });
 
-    this.initGyroscope();
+    if (typeof window !== 'undefined') {
+      this.keyListenerBound = (ev: KeyboardEvent) => {
+        if (!this.visible || this.coverPhase !== 'intro') return;
+        if (ev.code === 'Space' || ev.code === 'Enter') {
+          ev.preventDefault();
+          this.triggerMenuReveal();
+        }
+      };
+      window.addEventListener('keydown', this.keyListenerBound);
+    }
   }
 
-  /** 生成平滑径向羽化辉光贴图，彻底避免硬边圆环 */
-  private createRadialGlowTex(innerCol: string, midCol: string, outerCol: string): Texture {
+  private initSubtleCrtOverlay(): void {
+    // 淡淡的复古像素 CRT 扫描线（3px 周期，极低透明度 0.08，强化像素统一感但不脏画面）
+    const scanCanvas = document.createElement('canvas');
+    scanCanvas.width = 4;
+    scanCanvas.height = 4;
+    const sctx = scanCanvas.getContext('2d')!;
+    sctx.fillStyle = 'rgba(0,0,0,0.22)';
+    sctx.fillRect(0, 0, 4, 1);
+    sctx.fillStyle = 'rgba(210,235,255,0.04)';
+    sctx.fillRect(0, 2, 4, 1);
+    const scanTex = Texture.from(scanCanvas);
+    scanTex.source.scaleMode = 'nearest';
+    // 用平铺绘制到单张舞台尺寸离屏图，单次 draw call 零开销
+    const fullCanvas = document.createElement('canvas');
+    fullCanvas.width = 16;
+    fullCanvas.height = STAGE_H;
+    const fctx = fullCanvas.getContext('2d')!;
+    for (let y = 0; y < STAGE_H; y += 3) {
+      fctx.fillStyle = 'rgba(4,10,18,0.14)';
+      fctx.fillRect(0, y, 16, 1);
+    }
+    const lineTex = Texture.from(fullCanvas);
+    lineTex.source.scaleMode = 'nearest';
+    const lineSp = new Sprite(lineTex);
+    lineSp.width = STAGE_W;
+    lineSp.height = STAGE_H;
+    lineSp.alpha = 0.65;
+    this.crtOverlay.addChild(lineSp);
+    scanTex.destroy(true);
+
+    // 偶发极淡电视信号微颤横带（每 3~5 秒闪过 0.12s，柔和低透明度不抢戏）
+    const glitch = new Graphics();
+    glitch.visible = false;
+    this.crtGlitchBar = glitch;
+    this.crtOverlay.addChild(glitch);
+  }
+
+  private createVideoSlot(idx: 0 | 1, autoStart: boolean): CoverVideoSlot {
+    const video = document.createElement('video');
+    video.src = './assets/title/cover.mp4';
+    video.muted = true;
+    video.defaultMuted = true;
+    video.loop = false;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.preload = 'auto';
+    video.crossOrigin = 'anonymous';
+
+    const slot: CoverVideoSlot = {
+      el: video,
+      source: null,
+      tex: null,
+      sprite: null,
+      ready: false,
+    };
+
+    const fitSprite = () => {
+      if (!slot.sprite || !video.videoWidth || !video.videoHeight) return;
+      const sc = Math.max(STAGE_W / video.videoWidth, STAGE_H / video.videoHeight);
+      slot.sprite.width = video.videoWidth * sc;
+      slot.sprite.height = video.videoHeight * sc;
+      slot.sprite.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 4);
+    };
+
+    const markReady = () => {
+      if (slot.ready) return;
+      if (video.readyState < 2 || !video.videoWidth) return;
+      slot.ready = true;
+
+      const source = new VideoSource({
+        resource: video,
+        autoPlay: autoStart,
+        autoUpdate: true,
+        loop: false,
+        muted: true,
+        playsinline: true,
+        scaleMode: 'linear',
+      });
+      const tex = new Texture({ source });
+      const sp = new Sprite(tex);
+      sp.anchor.set(0.5);
+      sp.alpha = 0;
+      sp.visible = idx === 0;
+      slot.source = source;
+      slot.tex = tex;
+      slot.sprite = sp;
+      fitSprite();
+      this.bgLayer.addChild(sp);
+
+      if (!autoStart) {
+        // 备用轨预解码并静默停在 0.35s（避开 0.00s 突发强雷帧），接棒时过渡无比自然
+        video.pause();
+        video.currentTime = 0.35;
+      } else if (this.videoActive) {
+        void video.play().catch(() => {});
+      }
+    };
+
+    video.addEventListener('loadeddata', markReady);
+    video.addEventListener('canplay', markReady);
+    video.addEventListener('playing', markReady);
+    video.addEventListener('resize', fitSprite);
+    video.load();
+    if (autoStart) {
+      void video.play().catch(() => {});
+    }
+    return slot;
+  }
+
+  /** 双视频乒乓交叉淡入淡出：片尾前 0.72s 由预停在 0 秒的备用轨提前接棒，彻底消灭单视频循环回绕卡顿！ */
+  private initCoverVideo(): void {
+    if (typeof document === 'undefined') return;
+    this.videoSlots[0] = this.createVideoSlot(0, true);
+    this.videoSlots[1] = this.createVideoSlot(1, false);
+  }
+
+  /** 控制视频启停：离开封面进入仙府/战斗时自动暂停以节省 GPU/电量 */
+  setVideoActive(active: boolean): void {
+    this.videoActive = active;
+    const cur = this.videoSlots[this.activeSlot];
+    const alt = this.videoSlots[1 - this.activeSlot];
+    if (active) {
+      if (cur && cur.el.paused) void cur.el.play().catch(() => {});
+      if (this.crossfading && alt && alt.el.paused) void alt.el.play().catch(() => {});
+    } else {
+      if (cur && !cur.el.paused) cur.el.pause();
+      if (alt && !alt.el.paused) alt.el.pause();
+    }
+  }
+
+  /** 点击引导后：先缓慢拉起黑色半透明遮罩，再依次浮现主标题与三枚按钮 */
+  triggerMenuReveal(): void {
+    if (this.coverPhase !== 'intro') return;
+    this.coverPhase = 'revealing';
+    this.revealT = 0;
+    this.introHitZone.visible = false;
+    this.introHitZone.eventMode = 'none';
+
+    soundEngine.unlock();
+    soundEngine.setScene(-1);
+    soundEngine.tick(3, true);
+    soundEngine.sample('charm', 0.42, 1.06);
+
+    const curSlot = this.videoSlots[this.activeSlot];
+    if (curSlot && curSlot.el.paused) {
+      void curSlot.el.play().catch(() => {});
+    }
+
+    this.darkVeil.visible = true;
+    this.darkVeil.alpha = 0;
+    this.logoWrap.visible = true;
+    this.logoWrap.alpha = 0;
+    this.logoWrap.y = 22;
+    this.buttonsWrap.visible = true;
+    this.buttonsWrap.alpha = 0;
+    this.buttonsWrap.y = 18;
+    this.buttonsWrap.interactiveChildren = false;
+    this.onMenuRevealed?.();
+  }
+
+  /** 跳过引导直接呈现黑幕 + 微放大构图 + 标题 + 按钮态（供从仙府返回或 QA 验收使用） */
+  revealMenuInstant(): void {
+    this.coverPhase = 'menu';
+    this.revealT = 2;
+    this.sheenBaseOffset = this.elapsed;
+    this.introHitZone.visible = false;
+    this.introHitZone.eventMode = 'none';
+    this.promptWrap.visible = false;
+    this.promptWrap.alpha = 0;
+    this.bgLayer.scale.set(1.14);
+    this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 14);
+    this.darkVeil.visible = true;
+    this.darkVeil.alpha = 1;
+    this.logoWrap.visible = true;
+    this.logoWrap.alpha = 1;
+    this.logoWrap.y = 0;
+    this.buttonsWrap.visible = true;
+    this.buttonsWrap.alpha = 1;
+    this.buttonsWrap.y = 0;
+    this.buttonsWrap.interactiveChildren = true;
+  }
+
+  private createRadialShadeTex(innerCol: string, midCol: string, outerCol: string): Texture {
     const size = 256;
     const half = size * 0.5;
     const canvas = document.createElement('canvas');
@@ -294,8 +409,7 @@ export class TitleScene extends Container {
     const ctx = canvas.getContext('2d')!;
     const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
     grad.addColorStop(0.0, innerCol);
-    grad.addColorStop(0.28, midCol);
-    grad.addColorStop(0.65, outerCol);
+    grad.addColorStop(0.45, midCol);
     grad.addColorStop(1.0, outerCol);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
@@ -304,7 +418,22 @@ export class TitleScene extends Container {
     return tex;
   }
 
-  /** 生成柔边羽化流金光带，供标题 Logo Alpha 遮罩光泽扫光使用 */
+  private createBottomFadeTex(): Texture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0.0, 'rgba(4,8,14,0)');
+    grad.addColorStop(0.55, 'rgba(4,8,14,0.42)');
+    grad.addColorStop(1.0, 'rgba(4,8,14,0.72)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 16, 128);
+    const tex = Texture.from(canvas);
+    tex.source.scaleMode = 'linear';
+    return tex;
+  }
+
   private createSheenBandTex(): Texture {
     const w = 220;
     const h = 520;
@@ -327,124 +456,6 @@ export class TitleScene extends Container {
     return tex;
   }
 
-  /** 将仙气拆件构造成「根部钉死、飘尾逐条柔波变形」动态贴图，杜绝整图木板乱晃 */
-  private createWaveRibbon(
-    tex: Texture,
-    x: number,
-    y: number,
-    mode: 'bottomLeftRoot' | 'rightRoot',
-  ): WaveRibbon | null {
-    const res = tex.source.resource as CanvasImageSource | undefined;
-    const w = Math.max(1, Math.round(tex.width));
-    const h = Math.max(1, Math.round(tex.height));
-    if (!res) return null;
-    const pad = 10;
-    const canvas = document.createElement('canvas');
-    canvas.width = w + pad * 2;
-    canvas.height = h + pad * 2;
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(res, pad, pad, w, h);
-    const dynTex = Texture.from(canvas);
-    dynTex.source.scaleMode = 'linear';
-    const sprite = new Sprite(dynTex);
-    sprite.position.set(x - pad, y - pad);
-    return { src: res, w, h, pad, canvas, ctx, tex: dynTex, sprite, mode };
-  }
-
-  private renderWaveRibbon(rib: WaveRibbon, t: number): void {
-    const { ctx, src, w, h, pad, mode } = rib;
-    ctx.clearRect(0, 0, rib.canvas.width, rib.canvas.height);
-    const slices = 30;
-    if (mode === 'bottomLeftRoot') {
-      // 仙气1（在道士右袖之前）：左下细烟根部钉死贴合右袖，按水平条从底到顶递增柔和横向拂动
-      const sh = h / slices;
-      for (let i = 0; i < slices; i++) {
-        const sy = i * sh;
-        const distFromRoot = Math.max(0, Math.min(1, 1 - sy / h)); // 0=根部(底), 1=尾尖(顶)
-        const amp = distFromRoot * distFromRoot * 3.8;
-        const dx = Math.sin(t * 2.0 - distFromRoot * 3.1) * amp;
-        const dy = Math.cos(t * 1.5 - distFromRoot * 2.3) * (amp * 0.32);
-        ctx.drawImage(src, 0, sy, w, sh + 0.8, pad + dx, pad + sy + dy, w, sh + 0.8);
-      }
-      rib.sprite.alpha = 0.9 + Math.sin(t * 1.5) * 0.08;
-    } else {
-      // 仙气2（在道士左袖与石灯笼之后）：右侧根部藏于衣袖后钉死，按竖条从右到左递增柔和纵向起伏
-      const sw = w / slices;
-      for (let i = 0; i < slices; i++) {
-        const sx = i * sw;
-        const distFromRoot = Math.max(0, Math.min(1, 1 - sx / w)); // 0=根部(右), 1=飘弧外缘(左)
-        const amp = distFromRoot * distFromRoot * 3.8;
-        const dy = Math.sin(t * 1.85 - distFromRoot * 3.0 + 1.2) * amp;
-        const dx = Math.cos(t * 1.45 - distFromRoot * 2.2) * (amp * 0.28);
-        ctx.drawImage(src, sx, 0, sw + 0.8, h, pad + sx + dx, pad + dy, sw + 0.8, h);
-      }
-      rib.sprite.alpha = 0.88 + Math.cos(t * 1.35) * 0.08;
-    }
-    rib.tex.source.update();
-  }
-
-  private initGyroscope(): void {
-    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) return;
-    const ctor = window.DeviceOrientationEvent as unknown as DeviceOrientationEventWithPerm;
-    // 非 iOS 需权限环境可直接挂监听；iOS 13+ 在首次轻触时再申请权限
-    if (typeof ctor.requestPermission !== 'function') {
-      this.attachGyroListener();
-    }
-  }
-
-  private tryRequestGyroPermission(): void {
-    if (this.gyroPermRequested || this.gyroEnabled) return;
-    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) return;
-    const ctor = window.DeviceOrientationEvent as unknown as DeviceOrientationEventWithPerm;
-    if (typeof ctor.requestPermission === 'function') {
-      this.gyroPermRequested = true;
-      ctor.requestPermission()
-        .then((res) => {
-          if (res === 'granted') this.attachGyroListener();
-        })
-        .catch(() => { /* 用户拒绝或非安全上下文，静默回退静止 */ });
-    }
-  }
-
-  private attachGyroListener(): void {
-    if (this.gyroListenerBound) return;
-    this.gyroListenerBound = (ev: DeviceOrientationEvent) => {
-      if (this.activeModal || !this.visible) return;
-      if (ev.beta === null || ev.gamma === null) return;
-      // 适配手机横屏（90° / -90° / 270°）与竖屏坐标映射
-      const angle = (window.screen?.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 0) as number;
-      let gx = 0;
-      let gy = 0;
-      if (angle === 90) {
-        gx = ev.beta;
-        gy = -ev.gamma;
-      } else if (angle === 270 || angle === -90) {
-        gx = -ev.beta;
-        gy = ev.gamma;
-      } else {
-        gx = ev.gamma;
-        gy = ev.beta;
-      }
-      if (this.gyroBaseX === null || this.gyroBaseY === null) {
-        this.gyroBaseX = gx;
-        this.gyroBaseY = gy;
-      }
-      // 极慢漂移校准中立角，防止换手势后一直偏在一边
-      this.gyroBaseX += (gx - this.gyroBaseX) * 0.008;
-      this.gyroBaseY += (gy - this.gyroBaseY) * 0.008;
-
-      const dx = gx - this.gyroBaseX;
-      const dy = gy - this.gyroBaseY;
-      // 微小死区（±1.2°），平放或静止时不瞎晃
-      const deadX = Math.abs(dx) < 1.2 ? 0 : dx - Math.sign(dx) * 1.2;
-      const deadY = Math.abs(dy) < 1.2 ? 0 : dy - Math.sign(dy) * 1.2;
-      this.gyroEnabled = true;
-      this.targetPx = Math.max(-1, Math.min(1, deadX / 16));
-      this.targetPy = Math.max(-1, Math.min(1, deadY / 14));
-    };
-    window.addEventListener('deviceorientation', this.gyroListenerBound, { passive: true });
-  }
-
   private addPosterButton(
     tex: Texture,
     cx: number,
@@ -460,7 +471,6 @@ export class TitleScene extends Container {
       .fill({ color: glowHex, alpha: 0.26 });
     glow.visible = false;
 
-    // 底部柔和落地投影（按下时缩扁收紧，做出真实物理按键被摁进底座的触感）
     const shadow = new Graphics();
     shadow.roundRect(-tex.width * 0.47, tex.height * 0.38, tex.width * 0.94, 10, 4)
       .fill({ color: 0x05090e, alpha: 0.55 });
@@ -474,7 +484,6 @@ export class TitleScene extends Container {
 
     const applyVisual = () => {
       if (isDown) {
-        // 明显「被摁下去」效果：下沉 6px、轻微压扁、按钮面微压暗、投影紧贴收缩
         wrap.y = cy + 6;
         sp.scale.set(0.97, 0.91);
         sp.tint = 0xd6c9b8;
@@ -512,7 +521,6 @@ export class TitleScene extends Container {
     });
     wrap.on('pointerdown', (e) => {
       e.stopPropagation();
-      this.tryRequestGyroPermission();
       isDown = true;
       applyVisual();
     });
@@ -528,7 +536,7 @@ export class TitleScene extends Container {
       applyVisual();
     });
 
-    this.uiLayer.addChild(wrap);
+    this.buttonsWrap.addChild(wrap);
   }
 
   setCoreTextures(textures: GameTextures): void {
@@ -556,6 +564,9 @@ export class TitleScene extends Container {
   }
 
   openModal(kind: null | 'tutorial' | 'achievements'): void {
+    if (kind && this.coverPhase !== 'menu') {
+      this.revealMenuInstant();
+    }
     this.activeModal = kind;
     if (kind === 'tutorial') this.tutorialStep = 0;
     this.rebuildModal();
@@ -655,31 +666,136 @@ export class TitleScene extends Container {
   }
 
   update(dtSec: number): void {
-    this.elapsed += dtSec;
-    const t = this.elapsed;
+    const dt = Math.min(0.05, dtSec);
+    this.elapsed += dt;
 
-    // 1. 仅由桌面鼠标 / 手机陀螺仪驱动的明显三层视差（无触发时完全静止固定，不自动瞎晃）
-    const ease = Math.min(1, dtSec * 5.2);
-    this.curPx += (this.targetPx - this.curPx) * ease;
-    this.curPy += (this.targetPy - this.curPy) * ease;
-
-    this.bgWrap.position.set(STAGE_W * 0.5 - this.curPx * 10, STAGE_H * 0.5 - this.curPy * 5);
-    this.midWrap.position.set(STAGE_W * 0.5 - this.curPx * 26, STAGE_H * 0.5 - this.curPy * 13);
-    this.fgWrap.position.set(STAGE_W * 0.5 - this.curPx * 44, STAGE_H * 0.5 - this.curPy * 21);
-
-    // 2. 仙气逐条柔波变形（约 24fps 节流更新，根部钉死藏在道士之后）
-    this.mistTickAccum += dtSec;
-    if (this.mistTickAccum >= 0.04) {
-      this.mistTickAccum = 0;
-      if (this.mist1Wave) this.renderWaveRibbon(this.mist1Wave, t);
-      if (this.mist2Wave) this.renderWaveRibbon(this.mist2Wave, t);
+    // 1. 双视频乒乓无缝接力（0 卡顿、0 黑帧、0 跳帧）
+    const cur = this.videoSlots[this.activeSlot];
+    const nxt = this.videoSlots[1 - this.activeSlot];
+    if (cur?.sprite && this.initialFade < 1) {
+      this.initialFade = clamp01(this.initialFade + dt / 0.22);
+      cur.sprite.alpha = this.initialFade;
+    }
+    if (this.videoActive && cur?.ready && cur.el.duration > 2.4) {
+      // 在片尾前 1.85s（约 6.15s 处天空转暗平稳段）启动备用轨，从 0.35s 平稳段切入并用 1.60s 柔和正弦长淡入自然融合
+      if (!this.crossfading && cur.el.currentTime >= cur.el.duration - 1.85) {
+        if (nxt?.ready && nxt.sprite) {
+          this.crossfading = true;
+          this.crossfadeT = 0;
+          if (Math.abs(nxt.el.currentTime - 0.35) > 0.12) nxt.el.currentTime = 0.35;
+          nxt.sprite.visible = true;
+          nxt.sprite.alpha = 0;
+          this.bgLayer.addChild(nxt.sprite); // 置顶缓慢柔和融合盖过旧轨
+          void nxt.el.play().catch(() => {});
+        } else {
+          cur.el.currentTime = 0.35;
+          void cur.el.play().catch(() => {});
+        }
+      } else if (this.crossfading && nxt?.sprite) {
+        // 等新轨确认已向前推进帧再开始 1.60s 柔和正弦长淡入，杜绝生硬切感
+        if (nxt.el.readyState >= 2 && nxt.el.currentTime > 0.37) {
+          this.crossfadeT = clamp01(this.crossfadeT + dt / 1.6);
+          const smooth = 0.5 - 0.5 * Math.cos(Math.PI * this.crossfadeT);
+          nxt.sprite.alpha = smooth;
+          if (this.crossfadeT >= 1) {
+            nxt.sprite.alpha = 1;
+            if (cur.sprite) {
+              cur.sprite.visible = false;
+              cur.sprite.alpha = 0;
+            }
+            cur.el.pause();
+            cur.el.currentTime = 0.35; // 后台不可见时静默停回 0.35s 平稳帧预解码
+            this.activeSlot = (1 - this.activeSlot) as 0 | 1;
+            this.crossfading = false;
+            this.crossfadeT = 0;
+          }
+        }
+      }
     }
 
-    // 3. 「投骰问道」标题固定不晃 + 周期性斜向柔边流金光泽扫光（严格 Alpha 遮罩在文字轮廓内）
-    if (this.logoSheenSp) {
+    // 1b. 极淡复古电视微弱扫带（绝不抖动视频本体坐标，消除任何误以为卡顿的视觉跳动）
+    if (this.crtGlitchBar) {
+      if (this.glitchActive > 0) {
+        this.glitchActive -= dt;
+        const g = this.crtGlitchBar;
+        g.clear();
+        if (this.glitchActive > 0) {
+          g.visible = true;
+          const bandY = ((this.elapsed * 320) % (STAGE_H - 80)) + 40;
+          const bandH = 6 + Math.round(Math.abs(Math.sin(this.elapsed * 36)) * 8);
+          g.rect(0, bandY, STAGE_W, bandH).fill({ color: 0xb0d8ff, alpha: 0.055 });
+          g.rect(0, bandY + bandH + 2, STAGE_W, 2).fill({ color: 0xd08aff, alpha: 0.07 });
+        } else {
+          g.visible = false;
+        }
+      } else {
+        this.glitchCooldown -= dt;
+        if (this.glitchCooldown <= 0) {
+          this.glitchActive = 0.14;
+          this.glitchCooldown = 3.8 + (Math.sin(this.elapsed * 3.7) * 0.5 + 0.5) * 2.6;
+        }
+      }
+    }
+
+    // 2. 初入封面引导点击柔和呼吸
+    if (this.coverPhase === 'intro' && this.promptTextNode) {
+      this.promptTextNode.alpha = 0.56 + (Math.sin(this.elapsed * 2.6) * 0.5 + 0.5) * 0.42;
+    }
+
+    // 3. 点击后的二段式揭幕演出：微微放大背景让开中央人物构图 + 缓慢拉起黑色半透明遮罩 → 浮现标题与按钮
+    if (this.coverPhase === 'revealing') {
+      this.revealT += dt;
+      const t = this.revealT;
+
+      // 引导文字淡出（0.00~0.28s）
+      const promptQ = clamp01(t / 0.28);
+      this.promptWrap.alpha = 1 - promptQ;
+      this.promptWrap.y = promptQ * 10;
+      if (promptQ >= 1) this.promptWrap.visible = false;
+
+      // 背景视频丝滑推进微放大（1.00 → 1.14，0.00~1.05s），将左侧道士与右侧宝塔自然向外推开，绝不挡人物！
+      const zoomQ = easeInOutQuad(clamp01(t / 1.05));
+      this.bgLayer.scale.set(1 + zoomQ * 0.14);
+      this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + zoomQ * 14);
+
+      // 黑色半透明遮罩缓慢浮现（0.00~0.85s）
+      const veilQ = clamp01(t / 0.85);
+      this.darkVeil.alpha = easeInOutQuad(veilQ);
+
+      // 主标题缓缓浮现（0.52~1.20s）
+      const logoQ = clamp01((t - 0.52) / 0.68);
+      const logoE = easeOutCubic(logoQ);
+      this.logoWrap.alpha = logoE;
+      this.logoWrap.y = (1 - logoE) * 22;
+
+      // 三枚按钮紧随其后浮现（0.88~1.44s）
+      const btnQ = clamp01((t - 0.88) / 0.56);
+      const btnE = easeOutCubic(btnQ);
+      this.buttonsWrap.alpha = btnE;
+      this.buttonsWrap.y = (1 - btnE) * 18;
+      if (btnQ >= 0.65) {
+        this.buttonsWrap.interactiveChildren = true;
+      }
+
+      if (t >= 1.48) {
+        this.coverPhase = 'menu';
+        this.sheenBaseOffset = this.elapsed;
+        this.bgLayer.scale.set(1.14);
+        this.bgLayer.position.set(STAGE_W * 0.5, STAGE_H * 0.5 + 14);
+        this.darkVeil.alpha = 1;
+        this.logoWrap.alpha = 1;
+        this.logoWrap.y = 0;
+        this.buttonsWrap.alpha = 1;
+        this.buttonsWrap.y = 0;
+        this.buttonsWrap.interactiveChildren = true;
+      }
+    }
+
+    // 4. 标题显现后，周期性柔边流金光泽扫光（严格 Alpha 遮罩在文字轮廓内）
+    if (this.logoSheenSp && this.coverPhase === 'menu') {
       const cycle = 4.6;
-      const phase = (t % cycle) / 1.5; // 前 1.5 秒柔和扫过，后 3.1 秒沉静
-      if (phase <= 1) {
+      const phase = ((this.elapsed - this.sheenBaseOffset) % cycle) / 1.5;
+      if (phase >= 0 && phase <= 1) {
         const left = this.logoCenterX - this.logoW * 0.58;
         const span = this.logoW * 1.16;
         const env = Math.sin(phase * Math.PI);
@@ -689,36 +805,22 @@ export class TitleScene extends Container {
         this.logoSheenSp.alpha = 0;
       }
     }
-
-    // 4. 明月 / 远处魔宫 / 魔尊紫星 / 幽冥紫门 / 石灯笼 柔光呼吸
-    for (const g of this.glowLights) {
-      const w = 0.5 + 0.5 * Math.sin(t * g.speed + g.phase);
-      const s = 1 + (w - 0.5) * 2 * g.ampScale;
-      g.sp.alpha = g.baseAlpha + w * g.ampAlpha;
-      g.sp.scale.set(g.baseSx * s, g.baseSy * s);
-    }
-
-    // 5. 左上红枫叶慢飘
-    this.fgFx.clear();
-    for (const lf of this.leaves) {
-      lf.x += (lf.vx + Math.sin(t * 1.6 + lf.phase) * 10) * dtSec;
-      lf.y += lf.vy * dtSec;
-      lf.rot += lf.vrot * dtSec;
-      if (lf.y > STAGE_H + 16 || lf.x > 740) {
-        lf.x = -12 + ((lf.phase * 173) % 420);
-        lf.y = -12 - ((lf.phase * 41) % 60);
-      }
-      const w = lf.sz;
-      const h = Math.max(2, Math.round(lf.sz * (0.55 + Math.abs(Math.cos(lf.rot)) * 0.45)));
-      this.fgFx.rect(Math.round(lf.x), Math.round(lf.y), w, h).fill({ color: lf.col, alpha: 0.82 });
-    }
   }
 
   override destroy(options?: DestroyOptions): void {
-    if (this.gyroListenerBound && typeof window !== 'undefined') {
-      window.removeEventListener('deviceorientation', this.gyroListenerBound);
-      this.gyroListenerBound = null;
+    if (this.keyListenerBound && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.keyListenerBound);
+      this.keyListenerBound = null;
     }
+    for (const slot of this.videoSlots) {
+      if (!slot) continue;
+      slot.el.pause();
+      slot.el.removeAttribute('src');
+      slot.el.load();
+      slot.tex?.destroy(false);
+      slot.source?.destroy();
+    }
+    this.videoSlots = [null, null];
     super.destroy(options);
   }
 }

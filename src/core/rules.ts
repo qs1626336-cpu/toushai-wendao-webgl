@@ -1,4 +1,5 @@
 import type {
+  AscendRitualSpec,
   BattleState,
   CalcHandResult,
   CharacterId,
@@ -84,18 +85,17 @@ export const HEAL_BASE = 14;
 export const HEAL_STEP = 3;
 export const SLOT_UNLOCK_COST = [5, 8];
 export const CHARM_SLOT_UNLOCK_COST = 15;
-/** 轨 B：商店每格抽中对应品阶后，直接变异为伪升阶成品的小概率（品阶越高越稀有） */
-export const PSEUDO_DIRECT_CHANCE: [number, number, number] = [0.08, 0.05, 0.03];
-/** 轨 A：同名重逢赌升品固定基础概率（无保底；凡 45% / 紫 33% / 金 25%），受气运加成且全游总封顶 60% */
-export const ASCEND_BASE_PCT: Record<0 | 1 | 2, number> = {
-  0: 45,
-  1: 33,
-  2: 25,
+/** 轨 B：商店每格抽中对应品阶后，直接变异为稀世伪升阶成品的极低概率（凡 4% / 灵 2.5% / 仙 1.5%） */
+export const PSEUDO_DIRECT_CHANCE: [number, number, number] = [0.04, 0.025, 0.015];
+/** 轨 A：同名重逢「自动留目标骰重摇」炼符配置（凑齐 3 颗指定五行；基础概率 凡 47.75% / 灵 37.32% / 仙 25.09%） */
+export const ASCEND_RITUAL_TIER_CFG: Record<0 | 1 | 2, { diceCount: number; targetCount: number; baseRolls: number }> = {
+  0: { diceCount: 5, targetCount: 3, baseRolls: 3 },
+  1: { diceCount: 6, targetCount: 3, baseRolls: 2 },
+  2: { diceCount: 5, targetCount: 3, baseRolls: 2 },
 };
-export const ASCEND_RATE_CAP = 60;
 
 export function pseudoPrice(baseCost: number): number {
-  return Math.round(baseCost * 1.5);
+  return Math.round(baseCost * 2.0);
 }
 
 export function charmGradeLabel(tier: 0 | 1 | 2, ascended: boolean): string {
@@ -111,10 +111,38 @@ export function isCharmAscended(owner: RunState, charmId: number): boolean {
   return (owner.charmMeta?.[charmId]?.level || 0) >= 1;
 }
 
+export function resolveOfferAscendEl(offer: ShopCharmOffer): ElementType {
+  return offer.ascendEl ?? ELEMENTS[offer.id % ELEMENTS.length];
+}
+
+export function ascendRitualSpec(tier: 0 | 1 | 2, targetEl: ElementType, owner: RunState): AscendRitualSpec {
+  const cfg = ASCEND_RITUAL_TIER_CFG[tier];
+  const luckBonusRolls = effectiveLuck(owner) >= 1 ? 1 : 0;
+  return {
+    tier,
+    diceCount: cfg.diceCount,
+    targetCount: cfg.targetCount,
+    targetEl,
+    baseRolls: cfg.baseRolls,
+    luckBonusRolls,
+    totalRolls: cfg.baseRolls + luckBonusRolls,
+  };
+}
+
+/** 精确计算当前摇骰炼符规则的理论数学成功率（仅用于测试与数值校验，界面不直接暴露百分比） */
 export function ascendChancePct(tier: 0 | 1 | 2, owner: RunState): number {
-  const base = ASCEND_BASE_PCT[tier];
-  const luckBonus = effectiveLuck(owner) * 10;
-  return Math.min(ASCEND_RATE_CAP, base + luckBonus);
+  const spec = ascendRitualSpec(tier, '火', owner);
+  const q = 1 - Math.pow(0.8, spec.totalRolls);
+  const comb = (n: number, k: number) => {
+    let r = 1;
+    for (let i = 1; i <= k; i++) r = (r * (n - i + 1)) / i;
+    return r;
+  };
+  let prob = 0;
+  for (let x = spec.targetCount; x <= spec.diceCount; x++) {
+    prob += comb(spec.diceCount, x) * Math.pow(q, x) * Math.pow(1 - q, spec.diceCount - x);
+  }
+  return Math.round(prob * 10000) / 100;
 }
 
 export function nextCharmSlotCost(owner: RunState): number | null {
@@ -1149,13 +1177,14 @@ export function shopCharmOffers(
 
     const ascended = rng() < PSEUDO_DIRECT_CHANCE[card.tier];
     const isDuplicateOwned = owner.charms.includes(card.id);
+    const ascendEl = ELEMENTS[Math.floor(rng() * ELEMENTS.length)];
     let sticker: 'eternal' | 'fleeting' | undefined;
     let price = ascended ? pseudoPrice(card.cost) : card.cost;
     if (enableStickers && !ascended && !isDuplicateOwned && rng() < 0.25) {
       sticker = rng() < 0.5 ? 'eternal' : 'fleeting';
       price = Math.max(10, price - 4);
     }
-    out.push({ id: card.id, sold: false, ascended: ascended || undefined, sticker, price });
+    out.push({ id: card.id, sold: false, ascended: ascended || undefined, ascendEl, sticker, price });
   }
   return out;
 }

@@ -1,6 +1,7 @@
 import { Sprite, Texture } from 'pixi.js';
 import type { CharacterId } from '../core/types';
 import type { GameTextures } from './assets';
+import { PixelFXUltRenderer, pfxActionDuration } from './pixelfxUltRenderer';
 import { RealmHeroHDRenderer } from './realmHeroRenderer';
 
 const { sin, cos, PI, floor, round, abs, max, min, sqrt } = Math;
@@ -51,8 +52,12 @@ export interface ArenaProcState {
 export class PixelArenaEngine {
   readonly sprite: Sprite;
   readonly hdRenderer: RealmHeroHDRenderer;
+  readonly pfxUltRenderer: PixelFXUltRenderer;
   get hdSprite(): Sprite {
     return this.hdRenderer.sprite;
+  }
+  get pfxSprite(): Sprite {
+    return this.pfxUltRenderer.sprite;
   }
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -64,10 +69,12 @@ export class PixelArenaEngine {
   private rigSil: HTMLCanvasElement;
   private taoBaked: HTMLCanvasElement;
   private foeBaked: HTMLCanvasElement;
+  private foeFlash: HTMLCanvasElement;
   private rigG: CanvasRenderingContext2D;
   private silG: CanvasRenderingContext2D;
   private taoBG: CanvasRenderingContext2D;
   private foeBG: CanvasRenderingContext2D;
+  private foeFlashG: CanvasRenderingContext2D;
   private taoParts: HTMLCanvasElement[] | null = null;
   private taoBakeKey = '';
   private foeBakeKey = '';
@@ -86,6 +93,8 @@ export class PixelArenaEngine {
   heroSheet: HTMLImageElement | null = null;
   /** 启用玄符道四阶实绘形态（炼气保留原版动态拂尘骨骼；筑基 / 元婴 / 化神启用高清 1338×374 叠加层与四阶技能进化） */
   useRealmHero = true;
+  /** 启用 PixelFX 双缓冲高精像素大招（玄符道 4/5/6 档必杀 & 超必杀样板，可在 ?qa=fx 中实时一键对比旧版） */
+  usePixelFxUlts = true;
   /** 可选：QA 审核台强制保持抬手施法姿势 */
   forceCastPose = false;
   /** 可选：QA 审核台强制受击震颤预览强度 (0..1) */
@@ -111,6 +120,7 @@ export class PixelArenaEngine {
     this.texture.source.scaleMode = 'nearest';
     this.sprite = new Sprite(this.texture);
     this.hdRenderer = new RealmHeroHDRenderer(textures);
+    this.pfxUltRenderer = new PixelFXUltRenderer(textures);
 
     const mk = () => {
       const c = document.createElement('canvas');
@@ -122,10 +132,12 @@ export class PixelArenaEngine {
     this.rigSil = mk();
     this.taoBaked = mk();
     this.foeBaked = mk();
+    this.foeFlash = mk();
     this.rigG = this.rigLayer.getContext('2d')!;
     this.silG = this.rigSil.getContext('2d')!;
     this.taoBG = this.taoBaked.getContext('2d')!;
     this.foeBG = this.foeBaked.getContext('2d')!;
+    this.foeFlashG = this.foeFlash.getContext('2d')!;
   }
 
   private rect(c: string, x: number, y: number, w = 1, h = 1): void {
@@ -566,7 +578,99 @@ export class PixelArenaEngine {
     }
   }
 
-  private drawFoe(id: number, t: number, x: number, y: number, rage: number, hit: number): void {
+  /**
+   * 街机级两段式怪物受击闪白→炽红频闪曲线：
+   * - 命中瞬间 (0~85ms)：高对比纯白像素剪影强闪（经典受击确认帧）
+   * - 随后 (85ms~末段)：炽红受击强闪 + 明暗交替频闪（大招持续更久，烟尘散开时仍清晰可读）+ 高频受击微震
+   */
+  private computeFoeHitFlash(
+    u: number,
+    tier: number,
+    counter: boolean,
+  ): { color: string; alpha: number; jitterX: number; rimGlow: string; rimAlpha: number } {
+    if (!this.action || u < 0.45) {
+      return { color: '', alpha: 0, jitterX: 0, rimGlow: '', rimAlpha: 0 };
+    }
+    const dur = counter ? 0.36 : tier >= 6 ? 1.25 : tier >= 4 ? 1.05 : tier >= 2 ? 0.68 : 0.48;
+    const hu = u - 0.45;
+    if (hu < 0 || hu > dur) {
+      return { color: '', alpha: 0, jitterX: 0, rimGlow: '', rimAlpha: 0 };
+    }
+    const p = hu / dur;
+    const amp = (2.4 + min(2.4, tier * 0.42)) * Math.pow(1 - p, 1.35);
+    const jitterX = round(sin(hu * 110) * amp);
+
+    // 阶段 1：命中瞬间纯白剪影强闪（~5 帧）
+    if (hu < 0.085) {
+      return {
+        color: '#ffffff',
+        alpha: hu < 0.055 ? 0.95 : 0.84,
+        jitterX,
+        rimGlow: '#ffffff',
+        rimAlpha: 0.32,
+      };
+    }
+    // 阶段 2：立刻切炽红强闪，白→红形成极强视觉反差
+    if (hu < 0.165) {
+      return {
+        color: '#ff2436',
+        alpha: 0.82,
+        jitterX,
+        rimGlow: '#ff2838',
+        rimAlpha: 0.30,
+      };
+    }
+    // 阶段 3：极短回落，让怪物原色闪回一帧以强化频闪感
+    if (hu < 0.215) {
+      return {
+        color: '#ff2838',
+        alpha: 0.16,
+        jitterX,
+        rimGlow: '#ff2838',
+        rimAlpha: 0.06,
+      };
+    }
+    // 阶段 4：二次受击强闪（高档招式带一次暖白炽红爆闪）
+    if (hu < 0.295) {
+      const hotPop = tier >= 3 && hu < 0.25;
+      return {
+        color: hotPop ? '#ffd6d6' : '#ff2436',
+        alpha: hotPop ? 0.86 : tier >= 3 ? 0.76 : 0.70,
+        jitterX,
+        rimGlow: hotPop ? '#ff9ea8' : '#ff2e3d',
+        rimAlpha: 0.24,
+      };
+    }
+    // 阶段 5：余震衰减炽红频闪（高档大招在 0.36~0.43s 追加一次连击爆闪）
+    const decay = Math.pow(max(0, 1 - (hu - 0.295) / max(0.08, dur - 0.295)), 1.15);
+    if (tier >= 4 && hu >= 0.36 && hu <= 0.43) {
+      return {
+        color: '#ffb8be',
+        alpha: 0.74 * decay,
+        jitterX,
+        rimGlow: '#ff5263',
+        rimAlpha: 0.24 * decay,
+      };
+    }
+    const pulseOn = sin((hu - 0.295) * 44) > -0.15;
+    return {
+      color: '#ff2234',
+      alpha: (pulseOn ? 0.66 : 0.14) * decay,
+      jitterX,
+      rimGlow: '#ff2434',
+      rimAlpha: (pulseOn ? 0.20 : 0.04) * decay,
+    };
+  }
+
+  private drawFoe(
+    id: number,
+    t: number,
+    x: number,
+    y: number,
+    rage: number,
+    hit: number,
+    flash?: { color: string; alpha: number; jitterX: number; rimGlow: string; rimAlpha: number },
+  ): void {
     const img = this.textures.rawImages.foes[id];
     if (!img || !img.naturalWidth) return;
     const cfg = FOE_CFG[id] || FOE_CFG[0];
@@ -656,10 +760,38 @@ export class PixelArenaEngine {
     }
 
     const drawY = y - floatY;
+    const drawX = round(x + (flash?.jitterX ?? 0));
+    if (flash && flash.rimAlpha > 0.02 && flash.rimGlow) {
+      this.glow(drawX, drawY - cfg.gy, 44, flash.rimGlow, flash.rimAlpha);
+    }
     this.g.save();
-    this.g.translate(round(x), round(drawY));
+    this.g.translate(drawX, round(drawY));
     this.g.scale(cfg.flip * cfg.scale, cfg.scale);
     this.g.drawImage(this.foeBaked, -58, -92);
+    // 像素级精准剪影受击闪白 / 闪红叠加（仅覆盖怪物非透明像素，零方框溢色）
+    if (flash && flash.alpha > 0.02 && flash.color) {
+      const fg = this.foeFlashG;
+      fg.globalCompositeOperation = 'source-over';
+      fg.clearRect(0, 0, 116, 104);
+      fg.imageSmoothingEnabled = false;
+      fg.drawImage(this.foeBaked, 0, 0);
+      fg.globalCompositeOperation = 'source-in';
+      fg.fillStyle = flash.color;
+      fg.fillRect(0, 0, 116, 104);
+      fg.globalCompositeOperation = 'source-over';
+
+      const prevAlpha = this.g.globalAlpha;
+      this.g.globalAlpha = prevAlpha * clamp01(flash.alpha);
+      this.g.drawImage(this.foeFlash, -58, -92);
+      // 纯白瞬闪时额外叠一层轻量 additive 提亮，确保暗色怪物（如黑鸦/鬼王）也瞬间惨白
+      if (flash.color === '#ffffff') {
+        this.g.globalCompositeOperation = 'lighter';
+        this.g.globalAlpha = prevAlpha * clamp01(flash.alpha * 0.45);
+        this.g.drawImage(this.foeFlash, -58, -92);
+        this.g.globalCompositeOperation = 'source-over';
+      }
+      this.g.globalAlpha = prevAlpha;
+    }
     this.g.restore();
 
     if (!this.enemyAlive) return;
@@ -1645,11 +1777,12 @@ export class PixelArenaEngine {
       this.drawTaoHero(t, heroX, 134, effSlash, effHurt, this.action?.tier || 0);
     }
 
-    // 4. 10 只原画怪物定制动画
+    // 4. 10 只原画怪物定制动画 + 两段式受击闪白→炽红频闪
     const foeX = 404 + hit * 13 - counter * foeCfg.adv;
+    const foeFlash = this.computeFoeHitFlash(u, this.action?.tier || 0, Boolean(this.action?.counter));
     this.g.save();
     if (!this.enemyAlive) this.g.globalAlpha = this.action ? 1 - span(0.60, 0.40) : 0;
-    this.drawFoe(activeFoe, t, foeX, 132, counter, hit);
+    this.drawFoe(activeFoe, t, foeX, 132, counter, hit, foeFlash);
     this.g.restore();
 
     // 击杀金屑
@@ -1660,17 +1793,23 @@ export class PixelArenaEngine {
       }
     }
 
+    const pfxMaxDur = this.action ? pfxActionDuration(this.action.tier) : 1.25;
+    const pfxUltActive =
+      this.characterId === 'xuanfu' &&
+      this.usePixelFxUlts &&
+      (Boolean(this.still && (this.still.tier || 4) >= 4) || Boolean(this.action && !this.action.counter && u >= 0 && u <= pfxMaxDur));
+
     if (this.proc) this.drawProc(effectiveNow);
     if (!hdActive) {
-      if (this.still) this.drawStill(effectiveNow);
-      if (this.action) this.drawSpell(this.action.tier, u, t);
+      if (this.still && !(pfxUltActive && (this.still.tier || 4) >= 4)) this.drawStill(effectiveNow);
+      if (this.action && !(pfxUltActive && !this.action.counter)) this.drawSpell(this.action.tier, u, t);
     }
     if (this.action?.counter) this.drawCounterFx(activeFoe, u, t);
 
     this.g.restore();
     this.texture.source.update();
 
-    // 5. 筑基 / 元婴 / 化神原生 1338×374 高清透明叠加层（零马赛克、真拆区飘带骨骼 + 全新大尺度技能演出）
+    // 5. 筑基 / 元婴 / 化神原生 1338×374 高清透明叠加层（零马赛克、真拆区飘带骨骼）
     if (hdActive) {
       this.hdRenderer.render({
         realmTier: this.realmTier,
@@ -1689,9 +1828,31 @@ export class PixelArenaEngine {
         effectiveNow,
         forceCastPose: this.forceCastPose,
         showOldGhost: this.showOldGhost,
+        skipHighUltSpell: Boolean(pfxUltActive),
       });
     } else {
       this.hdRenderer.hide();
+    }
+
+    // 6. PixelFX 双缓冲高精像素全 7 档技能叠加层（669×187 精确 2× 像素映射至 1338×374）
+    if (pfxUltActive) {
+      this.pfxUltRenderer.render({
+        realmTier: this.realmTier,
+        t,
+        u,
+        tier: this.action ? this.action.tier : (this.still?.tier ?? 4),
+        actionActive: Boolean(this.action && !this.action.counter),
+        actionStart: this.action?.start ?? 0,
+        still: this.still,
+        effectiveNow,
+        heroX500: heroX,
+        heroY500: 134,
+        foeX500: foeX,
+        shakeX500: shakeX,
+        shakeY500: shakeY,
+      });
+    } else {
+      this.pfxUltRenderer.hide();
     }
   }
 }

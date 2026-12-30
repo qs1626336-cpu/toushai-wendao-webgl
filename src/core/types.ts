@@ -229,13 +229,34 @@ export interface ShopCurio {
 export interface ShopCharmOffer {
   id: number;
   sold: boolean;
-  /** 轨 B：黑市极低概率直出的伪升阶成品（伪紫 / 伪金 / 伪神红，售价 ×1.5，直接购得无需赌概率） */
+  /** 轨 B：黑市极低概率直出的伪升阶成品（伪紫 / 伪金 / 伪神红，售价 ×2.0，直接购得无需摇骰） */
   ascended?: boolean;
-  /** 轨 A：同名重逢赌升品失败标记 */
+  /** 轨 A：同名重逢摇骰升阶指定的目标五行（锁定于该货架项，关窗不刷新） */
+  ascendEl?: ElementType;
+  /** 轨 A：同名重逢摇骰升品失败标记 */
   failedAscend?: boolean;
   /** 元婴/化神难度偶现修仙贴纸：eternal 不可出售 / fleeting 3 局消散（更便宜） */
   sticker?: 'eternal' | 'fleeting';
   price: number;
+}
+
+export interface AscendRitualSpec {
+  tier: 0 | 1 | 2;
+  diceCount: number;
+  targetCount: number;
+  targetEl: ElementType;
+  baseRolls: number;
+  luckBonusRolls: number;
+  totalRolls: number;
+}
+
+export interface AscendRollStep {
+  dice: Die[];
+  matchedIndices: number[];
+  newLockedCount: number;
+  succeeded: boolean;
+  isLuckRoll: boolean;
+  rollsLeft: number;
 }
 
 export interface ShopState {
