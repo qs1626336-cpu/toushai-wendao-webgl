@@ -15,8 +15,29 @@ type Clip = 'idle' | 'attack';
 
 interface Slot {
   image?: HTMLImageElement;
+  compact?: boolean;
   pending?: Promise<void>;
   retryAt?: number;
+}
+
+// Use integer cell boundaries, even for the 451px tall Huashen idle frames.
+export function sourceCell(grid: Grid, compact: boolean) {
+  return compact ? { w: Math.ceil(grid.w / 2), h: Math.ceil(grid.h / 2) } : grid;
+}
+
+const mobile = typeof navigator !== 'undefined' &&
+  (navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+
+function loadSheet(file: string, compact: boolean): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    // Safari can reject decode() even though the loaded WebP can be drawn.
+    // Install handlers before setting src, including for cached sheets.
+    image.decoding = 'sync';
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('无法加载人物动画 ' + file));
+    image.src = motionPath + (compact ? 'mobile/' : '') + file;
+  });
 }
 
 // Keep only the active realm's decoded sheets. Never upload a whole atlas to Pixi.
@@ -25,12 +46,15 @@ function request(realm: number, clip: Clip): Slot {
   if (current.realm !== realm) current = { realm, idle: {}, attack: {} };
   const slot = current[clip];
   if (slot.image || slot.pending || performance.now() < (slot.retryAt ?? 0)) return slot;
-  const image = new Image();
-  image.decoding = 'async';
-  image.src = motionPath + XUANFU_SHEETS[realm][clip].file;
-  slot.pending = image.decode().then(() => { slot.image = image; }).catch(() => {
-    slot.retryAt = performance.now() + 5000;
-    console.warn('人物动画暂不可用，保留当前境界立绘', image.src);
+  const file = XUANFU_SHEETS[realm][clip].file;
+  slot.compact = mobile;
+  slot.pending = loadSheet(file, mobile).catch(error => {
+    if (current[clip] !== slot) throw error;
+    slot.compact = !mobile;
+    return loadSheet(file, !mobile);
+  }).then(image => { slot.image = image; }).catch(error => {
+    slot.retryAt = performance.now() + 2000;
+    console.warn('人物动画暂不可用，稍后重试', error);
   }).finally(() => { slot.pending = undefined; });
   return slot;
 }
@@ -40,18 +64,19 @@ export async function prepareBattleMotion(realm: number) {
 }
 
 function draw(g: CanvasRenderingContext2D, source: HTMLImageElement, grid: Grid,
-              index: number, x: number, y: number, scale: number) {
+              index: number, x: number, y: number, scale: number, compact = false) {
   const { w, h, cols, ax, ay } = grid;
-  g.drawImage(source, index % cols * w, Math.floor(index / cols) * h, w, h,
+  const cell = sourceCell(grid, compact);
+  g.drawImage(source, index % cols * cell.w, Math.floor(index / cols) * cell.h, cell.w, cell.h,
     Math.round(x) - ax * scale, Math.round(y) - ay * scale, w * scale, h * scale);
 }
 
 export function drawIdle(g: CanvasRenderingContext2D, posters: HTMLImageElement[], realm: number,
                          time: number, x: number, y: number, scale: number) {
   const meta = XUANFU_SHEETS[realm];
-  const sheet = request(realm, 'idle').image;
+  const { image: sheet, compact } = request(realm, 'idle');
   const frame = Math.floor(time * 24 + 1e-7) % meta.count;
-  draw(g, sheet ?? posters[realm], meta.idle, sheet ? (frame + meta.count) % meta.count : 0, x, y, scale);
+  draw(g, sheet ?? posters[realm], meta.idle, sheet ? (frame + meta.count) % meta.count : 0, x, y, scale, !!sheet && compact);
 }
 
 export class BattleMotion {
@@ -68,7 +93,7 @@ export class BattleMotion {
       this.actionStart = -Infinity;
     }
     const meta = XUANFU_SHEETS[realm];
-    const attack = request(realm, 'attack').image;
+    const { image: attack, compact } = request(realm, 'attack');
     if (ageMs >= 0) {
       const start = time * 1000 - ageMs;
       if (Math.abs(start - this.actionStart) > 0.01) {
@@ -93,7 +118,7 @@ export class BattleMotion {
         g.globalCompositeOperation = 'lighter';
         g.globalAlpha = weight;
       }
-      draw(g, attack, meta.attack, f, x, y, HERO_SCALE);
+      draw(g, attack, meta.attack, f, x, y, HERO_SCALE, compact);
     } else {
       drawIdle(g, posters, realm, time + this.idleOffset, x, y, HERO_SCALE);
     }
