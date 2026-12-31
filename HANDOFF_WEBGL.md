@@ -176,8 +176,12 @@ npx vite preview --host 127.0.0.1 --port 4173 --strictPort
 ```
 
 ### 发布到线上 GitHub Pages 的标准步骤（严禁碰旧版根目录！）
-- **方式 A（有 git 环境）**：构建 `dist/` → 推送 `toushai-wendao-webgl` → 清空并同步 `dist/` 到 `toushai-wendao/webgl/` → `git status` 核验仅变动 `webgl/` → 提交推送。
-- **方式 B（无 `git.exe` 但已登录 `gh` CLI）**：通过 GitHub Git Data API（`blobs` + `trees` + `commits` + `git/refs/heads/main`）原子提交到两个仓库，同步 `dist/` 时仅更新 `webgl/` 路径前缀，保持 `toushai-wendao` 根目录原封不动。
+每次更新源码仓库的 `main` 后，同步发布到[原试玩地址](https://qs1626336-cpu.github.io/toushai-wendao/webgl/)，并检查公网实际加载的版本。
+
+1. 核对源码提交，使用该提交的干净工作目录运行 `npm test`、`npm run build`。若本地还有其他改动，使用独立目录构建。
+2. 比对 `dist/` 和部署仓库 `main` 的 `webgl/`，按文件内容增删改。用 Git 或 GitHub Git Data API 以当前部署提交为基础生成一次提交，核对 `webgl/` 以外的所有文件均未变化。产物相同则跳过重复提交。
+3. 部署提交末尾记录 `WebGL-Source: <源码提交完整 SHA>`。推送前复核两个仓库的分支，远端有变动时重新比对，禁止强推。
+4. 等待 Pages 部署成功。比对公网 `webgl/index.html` 所引用的入口脚本与本地构建结果，再检查关键素材和游戏画面。若仍返回旧版，检查部署状态与缓存，区分源码已推送、部署已提交和试玩已生效。
 
 ### 内置 `?qa=` 视觉自检快捷入口（不影响正常游玩）
 - **V18 新美术、黑市重构、仙品流光 & 升阶底色**：
