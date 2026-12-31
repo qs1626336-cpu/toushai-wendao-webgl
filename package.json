@@ -6,13 +6,17 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",
+    "build:ios": "npm run build && cap sync ios",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "test": "esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.core.test.mjs && node node_modules/.core.test.mjs"
   },
   "dependencies": {
+    "@capacitor/core": "9.2.1",
+    "@capacitor/ios": "9.2.1",
     "pixi.js": "^8.9.2"
   },
   "devDependencies": {
+    "@capacitor/cli": "9.2.1",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
   }

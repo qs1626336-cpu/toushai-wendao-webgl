@@ -1,12 +1,28 @@
 # 投骰问道 · 山门夜战（WebGL 跨端版 · V18.7.1）AI 接力与架构说明文档
 
 > **给接力开发的 Antigravity / 开发者（如跨设备无缝接力）**
-> **当前版本**：**V18.7.1**（`package.json` `18.7.1`，最后更新：2026-12-31）
+> **当前版本**：**V18.7.1**（`package.json` `18.7.1`，最后更新：2027-01-01）
 > **源码仓库**：`qs1626336-cpu/toushai-wendao-webgl`（唯一活跃开发库）
 > **线上 Pages 预览**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/（部署在 `qs1626336-cpu/toushai-wendao` 仓库 `main` 分支的 `webgl/` 目录）
 > **旧版架构声明（重要）**：`qs1626336-cpu/toushai-wendao` 根目录的旧版非 WebGL HTML/Canvas 架构已**正式停止更新并冻结**；后续所有迭代一律只在 `toushai-wendao-webgl` 进行，发布上线时**仅同步 `dist/` → `toushai-wendao/webgl/`**，严禁改动 `toushai-wendao` 根目录旧文件。
 
 ---
+
+## iOS 离线版真机结果与后续美术流程
+
+2027 年 1 月 1 日，开发者用 iPhone 16 Pro Max 实测了基于 `291a721` 的离线测试包。Mac 使用 Xcode 27.3，工程通过 Capacitor 9.2.1 将同一份 WebGL 构建和资源打包进 App。横屏运行，桌面图标采用封面白衣修士背影。
+
+- **试玩范围**为开场到第一个商店之后。素材加载很快，操作响应流畅，未复现手机临时链接偶发的素材加载失败。
+- **离线与恢复**通过。开启飞行模式并关闭 Wi‑Fi，彻底退出后从桌面重新打开，能恢复进度并继续战斗。切到后台再返回也能流畅接续。
+- **验证范围**限于这台 iPhone 和上述流程。后续大批量美术的内存占用、长时间运行表现及 Windows 离线版仍待验证。
+
+### 每批美术的验收步骤
+
+1. 在 Mac 上运行 `npm run dev`，用电脑浏览器或开发工具预览新增素材，检查构图、动画、技能时序和交互。按需使用下文的 `?qa=` 入口。
+2. 接上 iPhone，运行 `npm run build:ios`。该命令先构建 `dist/`，再执行 `cap sync ios`。核对新增文件在 `ios/App/App/public/` 中的路径、大小写及内容，尤其是手机专用图集。只在 Xcode 里重新运行会沿用上次同步的资源。
+3. 在 Xcode 选中 iPhone，按 ⌘R 覆盖安装。检查新素材的首次加载、重复进出场景和触控响应。涉及开场、存档或资源加载的更新，再测断网重启和后台切回。
+4. 日常验收跳过手机临时链接。电脑和 App 都正常时，偶发的临时链接缺图先记录。若同一素材反复失败或正式试玩也有问题，先查请求路径、部署文件和缓存。App 若反复缺图、黑屏、闪退或持续变卡，优先排查后再继续加美术。局部错位、动画偏差按具体问题修正。
+5. 推送主分支时执行下文的发布流程，再用手机检查正式试玩地址。网页和 App 分别记录结果。
 
 ## 玄符道四境待机与施法
 
@@ -168,12 +184,17 @@ npm run build
 
 # 3. 运行 9 项核心测试和 2 项四境动画测试
 npm test
-# Windows PowerShell 备注（若禁用了 npm.ps1 可用 npm.cmd / npx.cmd）：
-# npx.cmd esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=dist/_core.test.mjs; node dist/_core.test.mjs; Remove-Item dist\_core.test.mjs
+# Windows PowerShell 若禁用了 npm.ps1，可运行 npm.cmd test
 
 # 4. 本地预览生产包
 npx vite preview --host 127.0.0.1 --port 4173 --strictPort
 ```
+
+### 在新 Mac 上运行 iOS 离线版
+
+1. 安装完整 Xcode 和 iOS SDK，使用 Node.js 24 执行 `npm ci` 和 `npm run build:ios`。打开 `ios/App/App.xcodeproj`。工程已包含图标，构建资源和本地依赖链接由同步命令生成。
+2. 在 Xcode 的 **App → Signing & Capabilities** 勾选自动签名，选择自己的团队。用数据线连接并解锁 iPhone，按提示信任电脑，在「设置 → 隐私与安全性」开启开发者模式，重启后再次确认。
+3. 选择真机，按 ⌘R。首次打开若提示开发者未受信任，保持联网，在「设置 → 通用 → VPN 与设备管理」中信任自己的开发者账户。个人免费签名过期后需重新构建安装。
 
 ### 发布到线上 GitHub Pages 的标准步骤（严禁碰旧版根目录！）
 每次更新源码仓库的 `main` 后，同步发布到[原试玩地址](https://qs1626336-cpu.github.io/toushai-wendao/webgl/)，并检查公网实际加载的版本。

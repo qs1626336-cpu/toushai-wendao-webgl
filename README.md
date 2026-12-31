@@ -1,4 +1,4 @@
-# 投骰问道 · 山门夜战（WebGL 跨端版 · V18.7.1）
+# 投骰问道 · 山门夜战（WebGL 与 iOS 离线版 · V18.7.1）
 
 基于 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 构建的新架构跨端重制工程，面向网页试玩、微信小游戏、Android 与 iOS（一码四端）。
 
@@ -9,6 +9,15 @@
 - **版本更新日志**：[`CHANGELOG.md`](./CHANGELOG.md)
 - **跨机接力开发必读交接文档**：[`HANDOFF_WEBGL.md`](./HANDOFF_WEBGL.md)
 - **终极版策划蓝图**：[`docs/终极版规划草案.md`](./docs/%E7%BB%88%E6%9E%81%E7%89%88%E8%A7%84%E5%88%92%E8%8D%89%E6%A1%88.md)
+
+## iOS 离线版真机测试与美术验收
+
+2027 年 1 月 1 日，在 iPhone 16 Pro Max 上实测了基于 `291a721` 的 iOS 离线版。试玩到第一个商店之后，素材加载和操作响应都很快，未遇到手机临时预览链接上偶发的缺图。开启飞行模式并关闭 Wi‑Fi 后，彻底退出再启动，能恢复存档并继续战斗。切到后台再回来也能流畅接着玩。
+
+1. **先在电脑预览。** 每批美术接入后，用 `npm run dev` 在 Mac 浏览器查看画面、动画和交互。
+2. **再用 iPhone 验收。** 连接手机，运行 `npm run build:ios`，核对新素材已同步到 `ios/App/App/public/`。在 Xcode 打开 [App.xcodeproj](./ios/App/App.xcodeproj)，选择已签名的 iPhone，按 ⌘R 更新测试 App。检查新素材、场景切换和操作响应。
+3. **按影响排查。** 日常验收可跳过手机临时链接。电脑和 App 都正常时，偶发的临时链接加载失败先记录。若 App 反复缺图、黑屏、闪退或越玩越卡，先查清原因再继续加素材。局部错位和动画偏差单独修正。
+4. **发布时复查网页版。** 推送源码主分支后按[接力文档](./HANDOFF_WEBGL.md)同步部署，并用手机检查[正式试玩](https://qs1626336-cpu.github.io/toushai-wendao/webgl/)。
 
 ### 玄符道四境动画
 
@@ -65,6 +74,7 @@ npm run dev
 
 ```bash
 npm run build      # TypeScript 严格检查 + Vite 生产打包（输出 dist/）
-npm test           # esbuild 打包并运行 8 项核心单测（含 142,506 全手牌枚举）
+npm test           # 9 项核心测试和 2 项四境动画测试
+npm run build:ios  # 构建并同步到 iOS 工程
 npm run preview    # 本地预览生产构建产物
 ```
