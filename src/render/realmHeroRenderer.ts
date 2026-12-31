@@ -1,3 +1,5 @@
+import { BattleMotion, drawIdle, HERO_SCALE } from './xuanfuMotion';
+import { drawYuanyingHalo } from './yuanyingHalo';
 import { Sprite, Texture } from 'pixi.js';
 import type { CharacterId } from '../core/types';
 import type { HeroTextures } from './assets';
@@ -12,18 +14,14 @@ const HD_H = ZONES.arena.h; // 374
 const SX = HD_W / 500; // 2.676
 const SY = HD_H / 150; // 2.4933
 
-// 480×360 高清角色透明底精灵统一锚点：双靴中心 (200, 306)，角色身高 220px
-const HERO_SCALE = 0.85;
-const HERO_FOOT_X = 200;
-const HERO_FOOT_Y = 306;
-
 const ELEM_COLS = ['#ffda56', '#62efad', '#6ecbff', '#ff7766', '#d6a1ff'] as const;
 
 export interface HDRenderParams {
   realmTier: number; // 0=炼气, 1=筑基, 2=元婴, 3=化神
   t: number;
-  u: number; // 攻击经过秒数，<0 表示无攻击
-  slash: number; // 0..1 施法抬手曲线
+  u: number; // 技能特效经过秒数，负值表示尚未发射
+  motionTime: number;
+  ageMs: number; // 角色动作时钟，独立于技能特效时间 u
   hurt: number; // 0..1 受击强度
   heroX500: number;
   heroY500: number;
@@ -32,22 +30,17 @@ export interface HDRenderParams {
   shakeY500: number;
   tier: number; // 0..6 技能档位
   actionActive: boolean;
-  actionDuration?: number;
   still: { start: number; duration: number; tier: number } | null;
   effectiveNow: number;
   forceCastPose: boolean;
   showOldGhost: boolean;
-  /** 当 PixelFX 接管玄符道全 0~6 档技能时，跳过旧版矢量技能与时停，保留高清动态人物骨骼 */
+  /** 当 PixelFX 接管玄符道全 0~6 档技能时，跳过旧版矢量技能与时停，保留人物动画 */
   skipHighUltSpell?: boolean;
 }
 
-/**
- * 原生 1338×374 高清透明叠加渲染引擎：
- * 1. 筑基 / 元婴 / 化神三阶 480×360 高清人物拆区无缝动态骨骼（绝对零黑条撕裂！）+ 真实流动飘带 / 3D金丹 / 千辐金轮 / 悬浮仙山
- * 2. 完整保留原版 0~6 七个完全不同的招式骨架（灵符破煞 / 三清符阵 / 离火焚符 / 五雷天心符 / 太虚镇符 / 九宫封魔阵 / 万符归墟），
- *    并在此基础上按 筑基 → 元婴 → 化神 逐阶大幅强化范围、数量、视觉层次与境界招牌法相！
- */
+// 大厅、战场与结算共用同一套四境图集，各自保留原画布和脚底位置。
 export class RealmHeroHDRenderer {
+  private motion = new BattleMotion();
   readonly sprite: Sprite;
   readonly portraitTexture: Texture;
   readonly hallTexture: Texture;
@@ -84,7 +77,7 @@ export class RealmHeroHDRenderer {
     this.sprite.height = HD_H;
     this.sprite.visible = false;
 
-    // BOSS 结算页专用主角实时待机展示画布（540×420，复用同一套零黑条无缝高清骨骼动画）
+    // BOSS 结算页专用主角实时待机展示画布（540×420，复用四境待机动画）
     this.portraitCanvas = document.createElement('canvas');
     this.portraitCanvas.width = 540;
     this.portraitCanvas.height = 420;
@@ -94,7 +87,7 @@ export class RealmHeroHDRenderer {
     this.portraitTexture = Texture.from(this.portraitCanvas);
     this.portraitTexture.source.scaleMode = 'linear';
 
-    // 选角大厅四阶试炼实时展示画布（608×634 2×超清：叠实景夜战秘境背景 + 炼气/筑基/元婴/化神全动态待机）
+    // 选角大厅四阶试炼实时展示画布（608×634 2×超清：透明底炼气/筑基/元婴/化神全动态待机）
     this.hallCanvas = document.createElement('canvas');
     this.hallCanvas.width = 608;
     this.hallCanvas.height = 634;
@@ -259,39 +252,9 @@ export class RealmHeroHDRenderer {
     g.fill();
     g.restore();
 
-    // 2. 对应四境界的实时动态待机主角（100% 原生超清真透明底原画 + 精准身高统一 + 视频纯光效 Additive 叠加）
-    if (characterId === 'xuanfu' && realmTier >= 1) {
-      g.save();
-      g.imageSmoothingEnabled = true;
-      g.imageSmoothingQuality = 'high';
-      const sc = 2.02;
-      g.translate(footX, footY);
-      g.scale(sc, sc);
-      g.translate(-footX, -footY);
-      this.drawArticulatedHero(
-        max(1, min(3, realmTier)),
-        {
-          realmTier: max(1, min(3, realmTier)),
-          t,
-          u: -1,
-          slash: 0,
-          hurt: 0,
-          heroX500: 93,
-          heroY500: 134,
-          foeX500: 404,
-          shakeX500: 0,
-          shakeY500: 0,
-          tier: 0,
-          actionActive: false,
-          still: null,
-          effectiveNow: now,
-          forceCastPose: false,
-          showOldGhost: false,
-        },
-        footX,
-        footY,
-      );
-      g.restore();
+    if (characterId === 'xuanfu') {
+      drawIdle(g, this.textures.rawImages.xuanfuRealms.idle, realmTier, t, footX, footY, 1.46);
+      if (realmTier === 2) drawYuanyingHalo(g, footX, footY, 1.46, t);
     } else {
       // 炼气期：复刻原版 6 部件动态拂尘/飘带/呼吸像素骨骼（72 * 5.2 = 374px，与高三阶身高完全齐平！）
       this.drawLianqiDynamicRig(footX, footY, 5.25, t, false);
@@ -323,7 +286,7 @@ export class RealmHeroHDRenderer {
     this.hallTexture.source.update();
   }
 
-  /** 为 BOSS 结算黑幕实时渲染主角高清待机动画（炼气期清晰像素立绘 + 筑基/元婴/化神全套高清骨骼与法相） */
+  /** 为 BOSS 结算黑幕实时渲染主角高清待机动画（四境待机精灵） */
   renderPortrait(characterId: CharacterId, realmTier: number, t: number, defeated = false, force = false): void {
     const now = performance.now();
     if (!force && now - this.lastPortraitMs < 24) return;
@@ -342,46 +305,19 @@ export class RealmHeroHDRenderer {
     const footY = ph * 0.87;
     const auraCol = defeated ? '#c94b4b' : realmTier >= 3 ? '#ffd868' : realmTier === 2 ? '#6ee8ff' : '#5ef0b4';
 
-    // 脚下淡雅道门灵阵与柔和氛围光晕（化神自带原画金阵，无需叠画重复椭圆环）
+    // 元婴有旋转金阵，化神自带原画金阵，均不再叠加通用脚环。
     this.glow(footX, footY - 125, 195, auraCol, defeated ? 0.16 : 0.24);
-    if (!(characterId === 'xuanfu' && realmTier >= 3)) {
+    if (characterId !== 'xuanfu' || realmTier < 2) {
       this.ellipseRing(footX, footY + 4, 128, 22, auraCol, 2, defeated ? 0.25 : 0.52);
       this.ellipseRing(footX, footY + 4, 86, 14, '#fff4cf', 1.3, defeated ? 0.16 : 0.4);
     }
 
-    if (characterId === 'xuanfu' && realmTier >= 1) {
+    if (characterId === 'xuanfu') {
       g.save();
-      g.imageSmoothingEnabled = true;
-      g.imageSmoothingQuality = 'high';
       if (defeated) g.globalAlpha = 0.82;
-      // 放大 1.24 倍居中立绘，脚底落于 (footX, footY)
-      const sc = 1.24;
-      g.translate(footX, footY);
-      g.scale(sc, sc);
-      g.translate(-footX, -footY);
-      this.drawArticulatedHero(
-        max(1, min(3, realmTier)),
-        {
-          realmTier: max(1, min(3, realmTier)),
-          t,
-          u: -1,
-          slash: 0,
-          hurt: 0,
-          heroX500: 93,
-          heroY500: 134,
-          foeX500: 404,
-          shakeX500: 0,
-          shakeY500: 0,
-          tier: 0,
-          actionActive: false,
-          still: null,
-          effectiveNow: now,
-          forceCastPose: false,
-          showOldGhost: false,
-        },
-        footX,
-        footY,
-      );
+      drawIdle(g, this.textures.rawImages.xuanfuRealms.idle, realmTier, t, footX, footY, 0.92);
+      // 与黑市共用立绘，阵尖收在 144px 的遮罩内。
+      if (realmTier === 2) drawYuanyingHalo(g, footX, footY, 0.8, t);
       g.restore();
     } else {
       // 炼气期 / 其他角色：复刻原版 6 部件动态拂尘/发带/呼吸像素骨骼 + 灵气星点
@@ -446,8 +382,20 @@ export class RealmHeroHDRenderer {
       this.drawArenaBackdropMood(rt, p.tier, p.u, p.t, hx, hy);
     }
 
-    // 2. 高清无缝拆区动态骨骼角色 + 真实立体飘带 + 视频纯发光叠加层（青风 / 千辐金轮光芒）
-    this.drawArticulatedHero(rt, p, hx, hy);
+    // 脚阵与人物共用受击位移。用场景时钟保持转角连续，不跟随施法帧归零。
+    const footX = hx - round(p.hurt * 12);
+    this.motion.render(g, this.textures.rawImages.xuanfuRealms.idle, p.realmTier, p.motionTime,
+      p.ageMs, p.forceCastPose, footX, hy, p.hurt);
+    if (p.realmTier === 2) drawYuanyingHalo(g, footX, hy, HERO_SCALE, p.t);
+    if (p.showOldGhost) {
+      const ghost = p.actionActive || p.forceCastPose ? this.textures.rawImages.taoCast : this.textures.rawImages.tao;
+      if (ghost) {
+        g.save();
+        g.globalAlpha = 0.34;
+        g.drawImage(ghost, hx - ghost.width * SX / 2, hy - ghost.height * SY, ghost.width * SX, ghost.height * SY);
+        g.restore();
+      }
+    }
 
     // 3. 4~6 档各自不同的高清时停演出（4 太虚星盘 / 5 九宫翠金阵 / 6 万符紫金天门）并叠加境界进化！
     if (p.still && !pfxTakesOverStill) {
@@ -937,314 +885,6 @@ export class RealmHeroHDRenderer {
       this.ellipseRing(hx, hy + 4, ar, ar * 0.16, '#ffe074', 2.4, 0.66 * env);
       this.ellipseRing(hx, hy + 4, ar * 0.72, ar * 0.11, '#fff6c8', 1.6, 0.58 * env);
       this.drawDharmaWheel(hx - 6, hy - 150, 128 + tier * 11 + env * 24, t * 1.05, (0.44 + tier * 0.04) * env);
-    }
-  }
-
-  // ===================== 2. 无缝零黑条高清拆区骨骼角色 =====================
-
-  /** 绘制视频剥离的纯发光 Additive 叠加层（筑基青风旋涡 / 化神背后千辐金轮万丈光），天生零黑边、零污染人物 */
-  private drawAdditiveFxSheet(
-    fx: { img: HTMLImageElement; meta: { cols: number; frames: number; frameW: number; frameH: number; fps: number } } | undefined,
-    frameFloat: number,
-    cx: number,
-    cy: number,
-    drawW: number,
-    drawH: number,
-    alpha: number,
-  ): void {
-    if (!fx?.img?.naturalWidth || alpha <= 0.01) return;
-    const { img, meta } = fx;
-    const idx = ((floor(frameFloat) % meta.frames) + meta.frames) % meta.frames;
-    const col = idx % meta.cols;
-    const row = floor(idx / meta.cols);
-    const g = this.ctx;
-    g.save();
-    g.globalCompositeOperation = 'lighter';
-    g.globalAlpha = clamp01(alpha);
-    g.imageSmoothingEnabled = true;
-    g.imageSmoothingQuality = 'high';
-    g.drawImage(
-      img,
-      col * meta.frameW,
-      row * meta.frameH,
-      meta.frameW,
-      meta.frameH,
-      cx - drawW * 0.5,
-      cy - drawH * 0.5,
-      drawW,
-      drawH,
-    );
-    g.restore();
-  }
-
-  private drawArticulatedHero(rt: number, p: HDRenderParams, hx: number, hy: number): void {
-    const realms = this.textures.rawImages.xuanfuRealms;
-    const casting = p.slash > 0.05 || p.forceCastPose;
-    const castAmt = p.forceCastPose ? 0.85 : p.slash;
-    const img = casting ? realms.cast[rt] : realms.idle[rt];
-    if (!img?.naturalWidth) return;
-
-    const g = this.ctx;
-    const t = p.t;
-    const drawX = hx - p.hurt * 14;
-    const drawY = hy;
-
-    const windBoost = 1 + castAmt * 1.15 + (rt - 1) * 0.25;
-    // 严格锁定人物净高：breathLift 仅做极其轻微的 2px 自然呼吸，绝不改变人物整体尺度
-    const breathLift = sin(t * 2.9) * 2.2 - castAmt * 1.8 + p.hurt * 2.6;
-    const upperSway = sin(t * 2.2) * 1.0;
-    const swayScreen = upperSway * HERO_SCALE;
-    const liftScreen = breathLift * HERO_SCALE;
-
-    // 2a. 身后层流动长飘带与境界法相（化神背后叠加 12fps 视频纯金轮万丈光芒，零黑洞零挡脸！）
-    this.drawHeroBackFX(rt, t, drawX, drawY, casting, castAmt, swayScreen, liftScreen, p.u, p.actionDuration ?? 1.65);
-
-    // 对比旧版 tao.png 虚影
-    if (p.showOldGhost) {
-      const oldImg = casting ? this.textures.rawImages.taoCast : this.textures.rawImages.tao;
-      if (oldImg?.naturalWidth) {
-        g.save();
-        g.globalAlpha = 0.34;
-        g.imageSmoothingEnabled = false;
-        const ow = oldImg.width * SX;
-        const oh = oldImg.height * SY;
-        g.drawImage(oldImg, drawX - ow * 0.5, drawY - oh, ow, oh);
-        g.restore();
-      }
-    }
-
-    // 2b. 绝对零黑条无缝高清动态骨骼（全宽连续水平分段，零竖向切缝、每段重叠 +2px，数学上杜绝任何黑条闪烁！）：
-    //   • 上半身/头冠/光环 (sy: 0..204)：整块平稳呼吸起伏（五官、眼睛、化神光环 100% 锐利零扭曲）
-    //   • 腰部至下摆衣袍与低垂飘带 (sy: 202..292)：全宽 3px 连续水平分段，腰部无缝衔接呼吸、中下摆迎风摇曳、靴口收敛归零
-    //   • 底部双靴与化神脚阵基座 (sy: 290..360)：100% 钉死地面绝不悬空不滑移！
-    g.save();
-    g.translate(drawX, drawY);
-    g.scale(HERO_SCALE, HERO_SCALE);
-    g.translate(-HERO_FOOT_X, -HERO_FOOT_Y);
-
-    const waistY = 202;
-    const bootY = 292;
-
-    // 1) 底部双靴与化神脚阵基座 (sy: 290..360)：100% 钉死地面（向上多覆盖 2px 杜绝脚踝缝）
-    g.drawImage(img, 0, bootY - 2, 480, 360 - (bootY - 2), 0, bootY - 2, 480, 360 - (bootY - 2));
-
-    // 2) 下摆衣袍与低垂飘带区 (sy: 202..292)：全宽 0..480 连续分段 + 每条高度重叠 +2.0px，零黑条、真飘摆！
-    const stripH = 3;
-    const skirtSpan = bootY - waistY;
-    for (let sy = waistY; sy < bootY; sy += stripH) {
-      const sh = min(stripH, bootY - sy);
-      const f0 = (sy - waistY) / skirtSpan;
-      const f1 = (sy + sh - waistY) / skirtSpan;
-      const y0 = sy + breathLift * (1 - f0);
-      const y1 = sy + sh + breathLift * (1 - f1);
-      const hemBell = sin(((f0 + f1) * 0.5) * PI);
-      const xShift = upperSway * (1 - f0) + sin(t * 4.5 - f0 * 3.2) * (4.4 * windBoost * hemBell) - castAmt * 5.0 * hemBell;
-      g.drawImage(img, 0, sy, 480, sh, xShift, y0, 480, max(1, y1 - y0) + 2.0);
-    }
-
-    // 3) 上身躯干、肩袖、发冠与光环 (sy: 0..204)：整块平稳呼吸起伏，与下摆区在 waistY 重叠 2px 严丝合缝！
-    g.drawImage(img, 0, 0, 480, waistY + 2, upperSway, breathLift, 480, waistY + 2);
-
-    // 受击高光闪帧
-    if (p.hurt > 0.08) {
-      g.globalCompositeOperation = 'lighter';
-      g.globalAlpha = p.hurt * 0.36;
-      g.drawImage(img, 0, 0);
-    }
-    g.restore();
-
-    // 2c. 身前层立体长飘带、独立旋转金丹、悬浮仙山与上升灵尘（锚点与实绘上身 0.0px 严丝合缝）
-    this.drawHeroFrontFX(rt, t, drawX, drawY, casting, castAmt, p.actionActive && !p.forceCastPose, swayScreen, liftScreen);
-  }
-
-  private drawHeroBackFX(
-    rt: number,
-    t: number,
-    hx: number,
-    hy: number,
-    casting: boolean,
-    castAmt: number,
-    swayScreen: number,
-    liftScreen: number,
-    actionU = -1,
-    actionDur = 1.65,
-  ): void {
-    const g = this.ctx;
-    const realms = this.textures.rawImages.xuanfuRealms;
-    g.save();
-    g.fillStyle = 'rgba(4, 10, 22, 0.56)';
-    g.beginPath();
-    g.ellipse(hx, hy + 2, rt === 3 ? 86 : 56, 9, 0, 0, TAU);
-    g.fill();
-    g.restore();
-
-    if (rt === 1) {
-      this.glow(hx, hy - 96, casting ? 92 : 68, '#6ef0ff', casting ? 0.34 : 0.18 + sin(t * 2.8) * 0.05);
-      // 筑基背后层：叠加 16fps 纯青色御风旋涡（Additive 透明发光，零黑边）
-      this.drawAdditiveFxSheet(realms.fxWind, t * (casting ? 22 : 16), hx + 4, hy - 82, 228, 242, casting ? 0.85 : 0.65);
-      for (let k = 0; k < 2; k++) {
-        const pts: Array<[number, number]> = [];
-        for (let i = 0; i <= 18; i++) {
-          const f = i / 18;
-          pts.push([
-            hx + 28 - f * (132 + castAmt * 40),
-            hy - 125 + k * 42 + sin(f * 5.2 - t * (3.6 + k * 0.7) + k * 2.1) * (24 + castAmt * 14),
-          ]);
-        }
-        this.flowingRibbon(pts, k === 0 ? '#5cecff' : '#9ff5ff', k === 0 ? '#e8fcff' : '#fff5cf', k === 0 ? 5.2 : 3.6, 0.78);
-      }
-    } else if (rt === 2) {
-      this.glow(hx, hy - 102, casting ? 108 : 78, '#ffd45b', casting ? 0.36 : 0.2);
-      this.glow(hx - 14, hy - 90, 68, '#5ceeff', 0.18);
-      for (let k = 0; k < 2; k++) {
-        const pts: Array<[number, number]> = [];
-        for (let i = 0; i <= 20; i++) {
-          const f = i / 20;
-          pts.push([
-            hx + 40 - f * (162 + castAmt * 46),
-            hy - 134 + k * 54 + sin(f * 5.8 - t * (4.1 + k * 0.5) + k * PI) * (28 + castAmt * 16),
-          ]);
-        }
-        this.flowingRibbon(pts, k === 0 ? '#ffbf42' : '#5ceeff', k === 0 ? '#fff6cc' : '#dcfaff', k === 0 ? 6.2 : 4.4, 0.86);
-      }
-    } else {
-      const pulse = 0.5 + 0.5 * sin(t * 3.4);
-      this.glow(hx, hy + 2, 128, '#ffca4d', 0.34 + pulse * 0.14 + castAmt * 0.18);
-      this.ellipseRing(hx, hy + 3, 98 + pulse * 6 + castAmt * 18, 17 + castAmt * 3, '#ffe27c', 2.4, 0.78);
-      this.ellipseRing(hx, hy + 3, 124 + castAmt * 28, 22 + castAmt * 4, '#ffbf47', 1.6, 0.55);
-      for (let i = 0; i < 12; i++) {
-        const a = t * 1.4 + (i * TAU) / 12;
-        g.fillStyle = i % 2 ? '#fffad4' : '#ffcf54';
-        g.fillRect(hx + cos(a) * (108 + castAmt * 18) - 2, hy + 3 + sin(a) * 19 - 2, 4, 4);
-      }
-      // 精准对齐实测化神背环中心 (-12, -165)：叠加视频剥离的 12fps 千辐金轮万丈光芒（仅在背后层发光，零挡脸零黑洞！）
-      const wheelFxFrame = casting && actionU >= 0
-        ? clamp01(actionU / max(0.4, actionDur * 0.75)) * 23
-        : t * (casting ? 14 : 7);
-      this.drawAdditiveFxSheet(
-        realms.fxWheelBurst,
-        wheelFxFrame,
-        hx - 12 + swayScreen,
-        hy - 160 + liftScreen,
-        casting ? 215 : 185,
-        casting ? 215 : 185,
-        casting ? 0.92 : 0.42 + pulse * 0.14,
-      );
-      this.drawDharmaWheel(hx - 12 + swayScreen, hy - 165 + liftScreen, 44 + castAmt * 9, t * 0.85, 0.52 + pulse * 0.16 + castAmt * 0.22);
-      for (let k = 0; k < 3; k++) {
-        const pts: Array<[number, number]> = [];
-        for (let i = 0; i <= 22; i++) {
-          const f = i / 22;
-          pts.push([
-            hx + 52 - f * (195 + k * 14 + castAmt * 55),
-            hy - 152 + k * 48 + sin(f * 6.0 - t * (4.4 + k * 0.45) + k * 2.1) * (30 + castAmt * 18),
-          ]);
-        }
-        this.flowingRibbon(pts, k === 1 ? '#fff0c4' : '#ffbd3c', k === 1 ? '#ffffff' : '#fff7cc', k === 0 ? 7.0 : 5.0, 0.88);
-      }
-    }
-  }
-
-  private drawHeroFrontFX(
-    rt: number,
-    t: number,
-    hx: number,
-    hy: number,
-    casting: boolean,
-    castAmt: number,
-    isLaunchingSpell: boolean,
-    swayScreen: number,
-    liftScreen: number,
-  ): void {
-    const g = this.ctx;
-    const realms = this.textures.rawImages.xuanfuRealms;
-
-    if (rt === 1) {
-      const frontPts: Array<[number, number]> = [];
-      for (let i = 0; i <= 14; i++) {
-        const f = i / 14;
-        frontPts.push([hx - 46 + f * 102, hy - 68 - f * 48 + sin(f * 4.5 - t * 4.4) * (14 + castAmt * 8)]);
-      }
-      this.flowingRibbon(frontPts, '#66f2ff', '#ffffff', 3.4, 0.56);
-      for (let i = 0; i < 6; i++) {
-        const ang = t * 2.2 + (i * TAU) / 6;
-        if (sin(ang) > 0) {
-          g.fillStyle = i % 2 ? '#aef4ff' : '#fff3be';
-          g.fillRect(hx + cos(ang) * 56, hy - 35 - ((t * 42 + i * 28) % 120), 4, 4);
-        }
-      }
-      if (casting) {
-        // 精准对齐实测筑基剑指尖 (+55, -146) 并与上身呼吸同频
-        const fx = hx + 55 + swayScreen;
-        const fy = hy - 146 + liftScreen;
-        this.glow(fx, fy, 36 + castAmt * 20, '#6df4ff', 0.78);
-        this.magicCircle(fx, fy, 16 + castAmt * 14, t * 4.5, '#b8fcff', 0.85, 1.8);
-      }
-    } else if (rt === 2) {
-      // 精准对齐实测元婴待机金丹中心 (+49, -144) 与施法掌前金丹 (+84, -145)，并严格同步上身呼吸位移零错位！
-      const ox = hx + (casting ? 84 : 49) + swayScreen;
-      const oy = hy - (casting ? 145 : 144) + liftScreen + (casting ? sin(t * 3.8) * 4.5 - castAmt * 4 : 0);
-      const orbScale = 0.82 * (1 + sin(t * 6.5) * 0.04 + (casting ? castAmt * 0.24 : 0));
-
-      this.glow(ox, oy, 44 + castAmt * 28, '#ffd24d', 0.48 + castAmt * 0.24);
-      const rot1 = -0.32 + sin(t * 2.2) * 0.14;
-      const rot2 = 0.50 - sin(t * 2.6) * 0.14;
-      this.ellipseRing(ox, oy, 32 * orbScale, 11 * orbScale, '#ffe794', 1.9, 0.82, rot1);
-      this.ellipseRing(ox, oy, 26 * orbScale, 9.5 * orbScale, '#78f4ff', 1.5, 0.72, rot2);
-
-      if (casting && realms.orb?.naturalWidth) {
-        g.save();
-        g.translate(ox, oy);
-        g.scale(orbScale, orbScale);
-        g.drawImage(realms.orb, -realms.orb.width * 0.5, -realms.orb.height * 0.5);
-        g.restore();
-      }
-      // 4 颗绕丹星粒严格贴合倾斜星轨曲线运行！
-      for (let i = 0; i < 4; i++) {
-        const useSecond = i >= 2;
-        const a = t * (useSecond ? -4.4 : 4.8) + (i % 2) * PI;
-        const rx = (useSecond ? 26 : 32) * orbScale;
-        const ry = (useSecond ? 9.5 : 11) * orbScale;
-        const rot = useSecond ? rot2 : rot1;
-        const lx = cos(a) * rx;
-        const ly = sin(a) * ry;
-        const sx = ox + lx * cos(rot) - ly * sin(rot);
-        const sy = oy + lx * sin(rot) + ly * cos(rot);
-        g.fillStyle = useSecond ? '#8ef6ff' : '#fffce0';
-        g.fillRect(sx - 2, sy - 2, 4, 4);
-      }
-    } else {
-      // 精准对齐实测化神待机仙山 (+49, -148) 与施法仙山 (+96, -146)
-      const ix = hx + (casting ? 96 : 49) + swayScreen;
-      const iy = hy - (casting ? 146 : 148) + liftScreen + (casting ? sin(t * 2.6) * 5.0 - castAmt * 10 : 0);
-      if (!casting) {
-        this.glow(ix, iy, 38, '#ffd456', 0.34 + sin(t * 3.8) * 0.08);
-      }
-      if (casting && !isLaunchingSpell && realms.island?.naturalWidth) {
-        const sc = 0.86 * (1 + sin(t * 4.0) * 0.04 + castAmt * 0.12);
-        this.glow(ix, iy, 64 + castAmt * 26, '#ffd456', 0.55 + castAmt * 0.22);
-        g.save();
-        g.translate(ix, iy);
-        g.scale(sc, sc);
-        g.drawImage(realms.island, -realms.island.width * 0.5, -realms.island.height * 0.5);
-        g.restore();
-        g.save();
-        g.strokeStyle = 'rgba(255, 236, 152, 0.55)';
-        g.lineWidth = 1.6;
-        for (let k = -2; k <= 2; k++) {
-          g.beginPath();
-          g.moveTo(ix + k * 11, iy + 22);
-          g.lineTo(ix + k * 14, iy + 46 + sin(t * 6 + k) * 6);
-          g.stroke();
-        }
-        g.restore();
-      }
-      for (let i = 0; i < 12; i++) {
-        const ang = t * 1.8 + (i * TAU) / 12;
-        const sz = i % 3 === 0 ? 4.5 : 3;
-        g.fillStyle = i % 3 === 0 ? '#ffffff' : i % 2 ? '#ffe684' : '#ffbf42';
-        g.fillRect(hx + cos(ang) * (64 + (i % 3) * 24) - sz * 0.5, hy - 18 - ((t * 52 + i * 26) % 210) - sz * 0.5, sz, sz);
-      }
     }
   }
 

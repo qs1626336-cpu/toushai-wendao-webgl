@@ -8,6 +8,15 @@
 
 ---
 
+## 玄符道四境待机与施法
+
+- 玄符道四境使用 `public/assets/hero/motion/` 透明 WebP 图集。`src/render/xuanfuSheets.ts` 记录网格与脚底锚点，`xuanfuMotion.ts` 负责当前境界加载、任意待机帧起手与收招。各境界首帧用于加载占位。旧的分段骨骼与风轮叠加不再用于正式四境动画。
+- 大厅、战场、黑市及结算共用每秒 24 帧的待机。攻击共 60 帧、2 秒，按从 0 计数的第 21 帧发射。元婴脑后飘带在攻击第 10–20、42–52 帧做局部渐变。
+- 元婴专属脚阵在 `src/render/yuanyingHalo.ts` 中按场景时间旋转。先合成人物再将金阵绘在背后，受击时共用脚底锚点。化神保留图集自带的脚阵。
+- 动作时钟从时停结束后开始。620 ms 启动 PixelFX 前奏，700 ms 出招，1080 ms 命中，怪物存活则 1780 ms 反击命中。2000 ms 收招完成。反击标记不再屏蔽玩家特效。
+- 用 `?qa=hero&realm=2&spell=0` 看完整动作，或用 `?qa=fx_snap6&realm=3&at=810&counter=1` 定格。at 从动作起点计毫秒。下文 18.7.1 及更早的施法时间、图集路径只适用于历史版本。
+- 本地通过 `npm test` 执行 9 项原有测试与 2 项图集、动作时序测试。
+
 ## 一、项目定位与 V18.7.1 最新上线核心成果
 
 本项目采用 **TypeScript + PixiJS 8 (WebGL 2D) + Vite 6** 从零构建的跨端底座，面向 **一码四端**（网页试玩 / 微信小游戏优先 / Android / iOS），逻辑舞台固定 `1620 × 818`（约 `1.98:1`，自带移动端安全区适配）。
@@ -157,7 +166,7 @@ npm run dev
 # 2. 类型检查 + 生产构建（输出到 dist/）
 npm run build
 
-# 3. 运行 9 项核心单元测试
+# 3. 运行 9 项核心测试和 2 项四境动画测试
 npm test
 # Windows PowerShell 备注（若禁用了 npm.ps1 可用 npm.cmd / npx.cmd）：
 # npx.cmd esbuild tests/core.test.ts --bundle --platform=node --format=esm --outfile=dist/_core.test.mjs; node dist/_core.test.mjs; Remove-Item dist\_core.test.mjs

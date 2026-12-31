@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import './xuanfu.test';
 import {
   CHARMS,
   CLEAR_STAGE,

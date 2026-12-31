@@ -361,13 +361,17 @@ async function boot(): Promise<void> {
     titleScene.setVideoActive(false);
     await ensureCoreReady();
     const realmParam = Number(new URLSearchParams(window.location.search).get('realm') ?? 0);
-    const initRealm = Math.max(0, Math.min(3, Number.isFinite(realmParam) ? realmParam : 0)) as 0 | 1 | 2 | 3;
+    const initRealm = Math.max(0, Math.min(3, Number.isFinite(realmParam) ? Math.trunc(realmParam) : 0)) as 0 | 1 | 2 | 3;
     switchScene('hall');
     hallScene!.setSelectedRealm(initRealm);
     dismissBoot();
   } else {
     titleScene.setVideoActive(false);
     await ensureBattleReady();
+    // 审核时先确定境界，避免先解码炼气的大图集再切换到指定角色。
+    const requested = new URLSearchParams(location.search).get('realm');
+    const initial = requested === null && qaMode.startsWith('fx') ? 2 : Math.trunc(Number(requested)) || 0;
+    engine.run.realm = Math.max(0, Math.min(3, initial)) as 0 | 1 | 2 | 3;
     switchScene('battle');
     battleScene!.applyQaPreview(qaMode);
     dismissBoot();

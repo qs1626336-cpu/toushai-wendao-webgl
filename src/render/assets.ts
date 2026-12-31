@@ -1,3 +1,5 @@
+import { XUANFU_SHEETS } from './xuanfuSheets';
+import { motionPath } from './xuanfuMotion';
 import { Assets, Texture, TextureSource } from 'pixi.js';
 import { CHARMS, ELEMENTS } from '../core/rules';
 import type { ElementType } from '../core/types';
@@ -16,21 +18,6 @@ export interface TitleTextures {
   btnStart: Texture;
   btnGuide: Texture;
   btnAch: Texture;
-}
-
-export interface HeroFxSheetMeta {
-  file: string;
-  cols: number;
-  rows: number;
-  frames: number;
-  frameW: number;
-  frameH: number;
-  fps: number;
-}
-
-export interface HeroFxSpriteSheet {
-  img: HTMLImageElement;
-  meta: HeroFxSheetMeta;
 }
 
 export interface GameTextures {
@@ -67,13 +54,9 @@ export interface GameTextures {
   rawImages: {
     tao: HTMLImageElement;
     taoCast: HTMLImageElement;
-    /** 四阶玄符道实绘透明底精灵（炼气/筑基/元婴/化神）、独立悬浮金丹/仙山/敕令与纯视频光效 Additive 叠加层 */
+    /** 轻量首帧与技能独立素材，动作图集按所选境界解码。 */
     xuanfuRealms: {
       idle: HTMLImageElement[];
-      cast: HTMLImageElement[];
-      /** 筑基纯青风旋涡 & 化神背后千辐金轮万丈光芒（仅剥离纯发光像素，Additive 叠加零黑边） */
-      fxWind?: HeroFxSpriteSheet;
-      fxWheelBurst?: HeroFxSpriteSheet;
       orb: HTMLImageElement;
       island: HTMLImageElement;
       edict: HTMLImageElement;
@@ -144,6 +127,7 @@ export type HeroTextures = {
     Partial<Pick<GameTextures['rawImages'], 'taoCast'>>;
 };
 
+const posterUrl = (tier: number) => motionPath + XUANFU_SHEETS[tier].idle.file.replace('.webp', '_still.webp');
 export const HALL_SCENES = [0, 2, 5, 6] as const;
 
 // 大厅四境界共享战斗缓存。在开放切换前完成解码，避免点选时更换占位图。
@@ -153,17 +137,18 @@ export async function loadHallTextures(): Promise<HeroTextures> {
     await img.decode();
     return img;
   };
+  const oldTao = decoded('./assets/tao.png');
   const scenes: HTMLImageElement[] = [];
   const idle = await Promise.all(HALL_SCENES.map(async (scene, tier) => {
     const [bg, hero] = await Promise.all([
       decoded('./assets/scenes/s' + scene + '.webp'),
-      decoded(tier ? './assets/hero/xuanfu_' + tier + '_idle.webp' : './assets/tao.png'),
+      decoded(posterUrl(tier)),
     ]);
     scenes[scene] = bg;
     return hero;
   }));
-  return { rawImages: { tao: idle[0], scenes, xuanfuRealms: {
-    idle, cast: [], orb: new Image(), island: new Image(), edict: new Image(),
+  return { rawImages: { tao: await oldTao, scenes, xuanfuRealms: {
+    idle, orb: new Image(), island: new Image(), edict: new Image(),
   } } };
 }
 
@@ -197,7 +182,7 @@ export async function loadCoreTextures(
   // 同时被 Canvas 战场与 Pixi 复用的素材：统一只下载 1 次 Image，再 0ms 生成 Pixi Texture！
   let loaded = 0;
   const bakeSteps = 5;
-  const total = pixiOnlyManifest.length + 22 + diceKeys.length + 6 + 12 + bakeSteps;
+  const total = pixiOnlyManifest.length + 22 + diceKeys.length + 6 + 7 + bakeSteps;
   const bump = () => {
     loaded++;
     onProgress?.(Math.min(100, Math.round((loaded / total) * 100)));
@@ -224,35 +209,14 @@ export async function loadCoreTextures(
     ...Array.from({ length: 6 }, (_, i) => loadHtmlImage(`./assets/light/${i + 1}.png`).then((img) => { bump(); return img; })),
   ]);
 
-  // 玄符道四阶超清真透明底原画 + 视频纯发光叠加层（青风旋涡 / 化神金轮万丈光）
   const heroRealmsPromise = Promise.all([
-    ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_idle.webp`).then((img) => { bump(); return img; })),
-    ...Array.from({ length: 3 }, (_, i) => loadHtmlImage(`./assets/hero/xuanfu_${i + 1}_cast.png`).then((img) => { bump(); return img; })),
+    ...XUANFU_SHEETS.map((_, i) => loadHtmlImage(posterUrl(i)).then((img) => { bump(); return img; })),
     loadHtmlImage('./assets/hero/xuanfu_2_orb.png').then((img) => { bump(); return img; }),
     loadHtmlImage('./assets/hero/xuanfu_3_island.png').then((img) => { bump(); return img; }),
     loadHtmlImage('./assets/hero/edict_talisman.png').then((img) => { bump(); return img; }),
   ]);
 
-  const heroFxPromise = (async (): Promise<{ fxWind?: HeroFxSpriteSheet; fxWheelBurst?: HeroFxSpriteSheet }> => {
-    try {
-      const res = await fetch('./assets/hero/xuanfu_fx.json');
-      const data = (await res.json()) as { wind?: HeroFxSheetMeta; wheelBurst?: HeroFxSheetMeta };
-      bump();
-      const [windImg, wheelImg] = await Promise.all([
-        data.wind ? loadHtmlImage(`./assets/hero/${data.wind.file}`).then((img) => { bump(); return img; }) : Promise.resolve(undefined),
-        data.wheelBurst ? loadHtmlImage(`./assets/hero/${data.wheelBurst.file}`).then((img) => { bump(); return img; }) : Promise.resolve(undefined),
-      ]);
-      return {
-        fxWind: data.wind && windImg ? { img: windImg, meta: data.wind } : undefined,
-        fxWheelBurst: data.wheelBurst && wheelImg ? { img: wheelImg, meta: data.wheelBurst } : undefined,
-      };
-    } catch {
-      for (let i = 0; i < 3; i++) bump();
-      return {};
-    }
-  })();
-
-  const [, rawAll, heroRealms, heroFx] = await Promise.all([pixiOnlyPromise, rawPromise, heroRealmsPromise, heroFxPromise]);
+  const [, rawAll, heroRealms] = await Promise.all([pixiOnlyPromise, rawPromise, heroRealmsPromise]);
 
   const taoImg = rawAll[0];
   const demonImg = rawAll[2];
@@ -336,13 +300,10 @@ export async function loadCoreTextures(
       tao: rawAll[0],
       taoCast: rawAll[1],
       xuanfuRealms: {
-        idle: [rawAll[0], heroRealms[0], heroRealms[1], heroRealms[2]],
-        cast: [rawAll[1], heroRealms[3], heroRealms[4], heroRealms[5]],
-        fxWind: heroFx.fxWind,
-        fxWheelBurst: heroFx.fxWheelBurst,
-        orb: heroRealms[6],
-        island: heroRealms[7],
-        edict: heroRealms[8],
+        idle: heroRealms.slice(0, 4),
+        orb: heroRealms[4],
+        island: heroRealms[5],
+        edict: heroRealms[6],
       },
       demon: rawAll[2],
       boat: rawAll[3],

@@ -1,3 +1,4 @@
+import { ATTACK_MS, RELEASE_MS, HIT_MS, COUNTER_HIT_MS, prepareBattleMotion } from './xuanfuMotion';
 import { ColorMatrixFilter, Container, type FederatedPointerEvent, Graphics, Sprite, Text } from 'pixi.js';
 import type { CastOutcome, GameEngine } from '../core/engine';
 import type { GameTextures } from './assets';
@@ -261,7 +262,8 @@ export class BattleScene extends Container {
   private heroReviewSlowMo = false;
   private heroReviewVirtualNow = 0;
   private heroReviewBar: Container | null = null;
-  private heroReviewTimers: number[] = [];
+  private previewRequest = 0;
+  private previewStill = false;
 
   // 黑焰诅咒骰动态精灵队列（覆盖翻滚动画、出骰区、新骰盘、拖拽副本，零 Canvas 重绘开销）
   private cursedAnimNodes: Array<{
@@ -426,6 +428,8 @@ export class BattleScene extends Container {
 
   enter(): void {
     this.lastCast = null;
+    this.arenaEngine.action = null;
+    this.arenaEngine.still = null;
     this.busy = false;
     this.inMotion = false;
     this.hiddenDieIds.clear();
@@ -487,7 +491,8 @@ export class BattleScene extends Container {
 
   /** 供 ?qa= 自动视觉自检：直接切到高风险视觉态（高热双焰/黑市/40关BOSS/妖王弹窗）做像素级验收，不影响正常游玩 */
   applyQaPreview(mode: string): void {
-    this.engine.startNewRun('xuanfu', 0);
+    // 审核台使用启动时的临时角色，不通过 startNewRun 写入正式存档。
+    this.engine.run.characterId = 'xuanfu';
     this.engine.run.pickedOpening = true;
     this.engine.run.coins = 58;
     this.engine.run.charms = [0, 9];
@@ -636,7 +641,7 @@ export class BattleScene extends Container {
       // 玄符道 7 档全新符箓技能 + PixelFX 4/5/6 档大招样板互动验收台 / 静态定格截屏模式
       const params = new URLSearchParams(window.location.search);
       if (params.has('realm')) {
-        this.engine.run.realm = Math.max(0, Math.min(3, Number(params.get('realm')) || 0)) as 0 | 1 | 2 | 3;
+        this.engine.run.realm = Math.max(0, Math.min(3, Math.trunc(Number(params.get('realm'))) || 0)) as 0 | 1 | 2 | 3;
       } else {
         // 默认用化神/元婴高阶实绘形态展示大招，方便直观看高清角色 + PixelFX 像素大招协同效果
         this.engine.run.realm = 2;
@@ -660,9 +665,9 @@ export class BattleScene extends Container {
         const hitPhase = raw.endsWith('b');
         const tier = Math.max(0, Math.min(6, Number(raw.replace('b', '')) || 0));
         const baseNow = 10000;
-        const offsetMs = params.has('at') ? Math.max(0, Number(params.get('at')) || 0) : hitPhase ? 520 : 340;
+        const offsetMs = params.has('at') ? Math.max(0, Number(params.get('at')) || 0) : hitPhase ? HIT_MS + 50 : RELEASE_MS + 120;
         this.arenaEngine.still = null;
-        this.arenaEngine.action = { start: baseNow, counter: false, tier, foeId: this.engine.currentStage().foeId };
+        this.arenaEngine.action = { start: baseNow, counter: params.get('counter') === '1', tier, foeId: this.engine.currentStage().foeId };
         this.arenaEngine.qaFreezeNow = baseNow + offsetMs;
         this.showCastBanner(tier, false);
         this.arenaEngine.render(baseNow + offsetMs);
@@ -673,7 +678,7 @@ export class BattleScene extends Container {
     } else if (mode === 'hero') {
       // 独立角色动画与四阶技能进化审核台（?qa=hero；支持 &realm=0..3&pose=idle|cast|hurt&spell=0..6&scene=0..7&ghost=1&snap=1）
       const params = new URLSearchParams(window.location.search);
-      const initRealm = Math.max(0, Math.min(3, Number(params.get('realm') ?? 0) || 0)) as 0 | 1 | 2 | 3;
+      const initRealm = Math.max(0, Math.min(3, Math.trunc(Number(params.get('realm'))) || 0)) as 0 | 1 | 2 | 3;
       const initPose = params.get('pose') || 'idle';
       const initScene = params.has('scene') ? Math.max(0, Math.min(7, Number(params.get('scene')) || 0)) : 5;
       const initSpell = params.has('spell') ? Math.max(0, Math.min(6, Number(params.get('spell')) || 0)) : null;
@@ -704,11 +709,12 @@ export class BattleScene extends Container {
 
       if (initSpell !== null && isSnap) {
         const baseNow = 10000;
-        const offsetMs = params.get('phase') === 'hit' ? 520 : params.get('phase') === 'still' ? 680 : 340;
+        const offsetMs = params.has('at') ? Math.max(0, Number(params.get('at')) || 0)
+          : params.get('phase') === 'hit' ? HIT_MS + 50 : params.get('phase') === 'still' ? 680 : RELEASE_MS;
         if (params.get('phase') === 'still' && initSpell >= 4) {
           this.arenaEngine.still = { start: baseNow, duration: 1000, tier: initSpell };
         } else {
-          this.arenaEngine.action = { start: baseNow, counter: false, tier: initSpell, foeId: this.engine.currentStage().foeId };
+          this.arenaEngine.action = { start: baseNow, counter: params.get('counter') === '1', tier: initSpell, foeId: this.engine.currentStage().foeId };
         }
         this.arenaEngine.qaFreezeNow = baseNow + offsetMs;
         this.showCastBanner(initSpell, params.get('phase') === 'still' && initSpell >= 4);
@@ -887,40 +893,35 @@ export class BattleScene extends Container {
     }
   }
 
-  private clearHeroReviewTimers(): void {
-    for (const id of this.heroReviewTimers) window.clearTimeout(id);
-    this.heroReviewTimers = [];
+  private cancelPreview(): void {
+    this.arenaEngine.qaFreezeNow = null;
+    this.previewRequest++;
+    this.previewStill = false;
   }
 
-  private triggerHeroReviewSpell(tier: number): void {
-    this.clearHeroReviewTimers();
+  private async triggerHeroReviewSpell(tier: number): Promise<void> {
+    this.cancelPreview();
+    const id = this.previewRequest;
+    if (this.engine.run.characterId === 'xuanfu') await prepareBattleMotion(this.engine.run.realm);
+    if (id !== this.previewRequest) return;
     this.arenaEngine.qaFreezeNow = null;
     this.arenaEngine.still = null;
     this.arenaEngine.action = null;
     this.arenaEngine.forceCastPose = false;
     this.arenaEngine.forceHurt = 0;
 
-    const scale = this.heroReviewSlowMo ? 0.35 : 1;
-    const now = this.heroReviewSlowMo ? this.heroReviewVirtualNow : performance.now();
+    const now = this.heroReviewActive ? this.heroReviewVirtualNow : performance.now();
     if (tier >= 4) {
       const freezeDur = [1150, 1360, 1580][tier - 4] ?? 1150;
       this.showCastBanner(tier, true);
       this.arenaEngine.still = { start: now, duration: freezeDur, tier };
       soundEngine.sample('freeze', 0.65, 1);
-      const tId = window.setTimeout(() => {
-        this.arenaEngine.still = null;
-        this.showCastBanner(tier, false);
-        const fireNow = this.heroReviewSlowMo ? this.heroReviewVirtualNow : performance.now();
-        this.arenaEngine.action = { start: fireNow, counter: false, tier, foeId: this.engine.currentStage().foeId };
-        soundEngine.attackHit(tier);
-      }, Math.round(freezeDur / scale));
-      this.heroReviewTimers.push(tId);
+      this.previewStill = true;
     } else {
       this.showCastBanner(tier, false);
       this.arenaEngine.action = { start: now, counter: false, tier, foeId: this.engine.currentStage().foeId };
-      soundEngine.attackHit(tier);
     }
-    this.buildHeroReviewBar();
+    if (this.heroReviewActive) this.buildHeroReviewBar();
   }
 
   private buildHeroReviewBar(): void {
@@ -955,7 +956,7 @@ export class BattleScene extends Container {
     const curScene = this.arenaEngine.sceneId;
 
     const title = makeText(
-      `四阶形态与技能独立审核台  ·  当前：${realmNames[curRealm]}期 / ${poseLabel} / ${sceneNames[curScene] || `秘境${curScene}`} / ${curRealm === 0 ? '原版精绘骨骼（保留）' : this.arenaEngine.useRealmHero ? '高清 1338×374 拆区骨骼' : '旧版 tao.png 对比'}`,
+      `四阶形态与技能独立审核台  ·  当前：${realmNames[curRealm]}期 / ${poseLabel} / ${sceneNames[curScene] || `秘境${curScene}`} / ${this.arenaEngine.useRealmHero ? '四境精灵 · 2 秒施法' : '旧版 tao.png 对比'}`,
       16.5,
       PALETTE.goldBright,
       { bold: true },
@@ -964,7 +965,7 @@ export class BattleScene extends Container {
     bar.addChild(title);
 
     const sub = makeText(
-      '注：炼气期保留原版动态拂尘骨骼不动；筑基/元婴/化神已正式接入原生高清叠加层 + 拆区飘带骨骼 + 全新大尺度技能演出。',
+      '选择境界和招式查看动作。第 0.70 秒出招，第 1.08 秒命中，第 2 秒回到待机。高阶招式另有时停。',
       12.5,
       PALETTE.textMuted,
     );
@@ -973,7 +974,7 @@ export class BattleScene extends Container {
 
     // 第 1 行：4 境界切换
     const rW = Math.floor((bw - 40 - 3 * 10) / 4);
-    const rSub = ['原版动态拂尘骨骼（不动）', '高清飘带骨骼 · 青风万符', '高清金丹星环 · 贯穿天雷', '高清背轮仙山 · 移山压顶'];
+    const rSub = ['拂尘起势 · 灵符破煞', '流风绕身 · 青风万符', '高清金丹星环 · 贯穿天雷', '高清背轮仙山 · 移山压顶'];
     for (let r = 0; r < 4; r++) {
       const active = curRealm === r;
       const btn = createButton({
@@ -986,7 +987,7 @@ export class BattleScene extends Container {
         fontSize: 15,
         rivets: false,
         onClick: () => {
-          this.clearHeroReviewTimers();
+          this.cancelPreview();
           this.engine.run.realm = r as 0 | 1 | 2 | 3;
           this.arenaEngine.realmTier = r;
           this.arenaEngine.qaFreezeNow = null;
@@ -1007,7 +1008,7 @@ export class BattleScene extends Container {
         active: !this.arenaEngine.forceCastPose && this.arenaEngine.forceHurt === 0 && !isCastingSpell,
         accent: PALETTE.jade,
         onClick: () => {
-          this.clearHeroReviewTimers();
+          this.cancelPreview();
           this.arenaEngine.action = null;
           this.arenaEngine.still = null;
           this.arenaEngine.forceCastPose = false;
@@ -1020,7 +1021,7 @@ export class BattleScene extends Container {
         active: this.arenaEngine.forceCastPose,
         accent: PALETTE.cyan,
         onClick: () => {
-          this.clearHeroReviewTimers();
+          this.cancelPreview();
           this.arenaEngine.action = null;
           this.arenaEngine.still = null;
           this.arenaEngine.forceCastPose = true;
@@ -1033,7 +1034,7 @@ export class BattleScene extends Container {
         active: this.arenaEngine.forceHurt > 0,
         accent: 0xff6b72,
         onClick: () => {
-          this.clearHeroReviewTimers();
+          this.cancelPreview();
           this.arenaEngine.action = null;
           this.arenaEngine.still = null;
           this.arenaEngine.forceCastPose = false;
@@ -1076,9 +1077,6 @@ export class BattleScene extends Container {
         accent: 0xf7a3ff,
         onClick: () => {
           this.heroReviewSlowMo = !this.heroReviewSlowMo;
-          if (this.heroReviewSlowMo) {
-            this.heroReviewVirtualNow = performance.now();
-          }
           this.buildHeroReviewBar();
         },
       },
@@ -1150,6 +1148,7 @@ export class BattleScene extends Container {
       fontSize: 13,
       rivets: false,
       onClick: () => {
+        this.cancelPreview();
         this.arenaEngine.usePixelFxUlts = !this.arenaEngine.usePixelFxUlts;
         this.arenaEngine.still = null;
         this.arenaEngine.action = null;
@@ -1168,6 +1167,8 @@ export class BattleScene extends Container {
       fontSize: 13,
       rivets: false,
       onClick: () => {
+        this.cancelPreview();
+        this.arenaEngine.still = this.arenaEngine.action = null;
         this.engine.run.realm = ((this.engine.run.realm + 1) % 4) as 0 | 1 | 2 | 3;
         this.syncArenaMeta();
         this.rebuild();
@@ -1185,6 +1186,8 @@ export class BattleScene extends Container {
       fontSize: 13,
       rivets: false,
       onClick: () => {
+        this.cancelPreview();
+        this.arenaEngine.still = this.arenaEngine.action = null;
         this.engine.run.characterId = this.engine.run.characterId === 'xuanfu' ? 'lingguang' : 'xuanfu';
         this.syncArenaMeta();
         this.rebuild();
@@ -1206,28 +1209,7 @@ export class BattleScene extends Container {
         accent: tier >= 6 ? 0xf7a3ff : tier >= 4 ? PALETTE.goldMid : PALETTE.jade,
         fontSize: 14,
         rivets: false,
-        onClick: () => {
-          this.arenaEngine.qaFreezeNow = null;
-          this.arenaEngine.still = null;
-          this.arenaEngine.action = null;
-          const now = performance.now();
-          if (tier >= 4) {
-            const freezeDur = tier === 6 ? 1150 : tier === 5 ? 950 : 820;
-            this.showCastBanner(tier, true);
-            this.arenaEngine.still = { start: now, duration: freezeDur, tier };
-            soundEngine.sample('freeze', 0.65, 1);
-            window.setTimeout(() => {
-              this.arenaEngine.still = null;
-              this.showCastBanner(tier, false);
-              this.arenaEngine.action = { start: performance.now(), counter: false, tier, foeId: this.engine.currentStage().foeId };
-              soundEngine.attackHit(tier);
-            }, freezeDur);
-          } else {
-            this.showCastBanner(tier, false);
-            this.arenaEngine.action = { start: now, counter: false, tier, foeId: this.engine.currentStage().foeId };
-            soundEngine.attackHit(tier);
-          }
-        },
+        onClick: () => void this.triggerHeroReviewSpell(tier),
       });
       b.position.set(bx + 22 + tier * (btnW + 10), by + 72);
       bar.addChild(b);
@@ -1302,6 +1284,7 @@ export class BattleScene extends Container {
     const st = this.engine.currentStage();
     this.arenaEngine.characterId = this.engine.run.characterId;
     this.arenaEngine.realmTier = this.engine.run.realm;
+    if (this.visible && this.engine.run.characterId === 'xuanfu') void prepareBattleMotion(this.engine.run.realm);
     this.arenaEngine.sceneId = this.heroReviewActive && this.heroReviewSceneId !== null ? this.heroReviewSceneId : st.sceneId;
     this.arenaEngine.foeId = st.foeId;
     this.arenaEngine.endless = st.endless;
@@ -1453,20 +1436,36 @@ export class BattleScene extends Container {
     this.pops.push({ node, vy, age: 0, life, startScale });
   }
 
+  private soundedAction: number | null = null;
+
   update(dtSec: number): void {
     const dt = Math.min(0.05, dtSec);
     this.elapsed += dt;
     this.ascendRitual.update(dt);
     const now = performance.now();
 
+    // 审核台慢放与实战用同一个时钟。取消或重放动作不会留下延迟音效。
+    if (this.heroReviewActive) this.heroReviewVirtualNow += dtSec * 1000 * (this.heroReviewSlowMo ? 0.35 : 1);
+    const actionClock = this.heroReviewActive ? this.heroReviewVirtualNow : now;
+    const still = this.arenaEngine.still;
+    if (this.previewStill && still && actionClock >= still.start + still.duration) {
+      this.previewStill = false;
+      this.arenaEngine.still = null;
+      this.arenaEngine.pausedMs += actionClock - still.start;
+      this.showCastBanner(still.tier, false);
+      this.arenaEngine.action = { start: actionClock, counter: false, tier: still.tier, foeId: this.engine.currentStage().foeId };
+    }
+    const action = this.arenaEngine.action;
+    const release = this.arenaEngine.characterId === 'xuanfu' ? RELEASE_MS : 0;
+    if (action && this.arenaEngine.qaFreezeNow === null && this.soundedAction !== action.start &&
+        actionClock - action.start >= release) {
+      this.soundedAction = action.start;
+      if (actionClock - action.start < release + 300) soundEngine.attackHit(action.tier);
+    }
+
     // 全屏弹窗遮挡时暂停战场渲染省电（结算黑幕期间驱动主角实时高清待机动画）
     if (!this.modal || this.modal === 'opening') {
-      if (this.heroReviewActive && this.heroReviewSlowMo) {
-        this.heroReviewVirtualNow += dt * 1000 * 0.35;
-        this.arenaEngine.render(this.heroReviewVirtualNow);
-      } else {
-        this.arenaEngine.render(now);
-      }
+      this.arenaEngine.render(actionClock);
     } else if (this.modal === 'result' || this.modal === 'shop') {
       this.arenaEngine.hdRenderer.renderPortrait(
         this.engine.run.characterId,
@@ -1474,6 +1473,12 @@ export class BattleScene extends Container {
         this.elapsed,
         this.modal === 'result' && this.engine.battle.phase === 'lost',
       );
+    }
+
+    if (this.heroReviewActive && action && this.arenaEngine.qaFreezeNow === null && actionClock - action.start >= ATTACK_MS) {
+      this.arenaEngine.action = null;
+      this.castBanner.removeChildren().forEach(child => child.destroy({ children: true }));
+      this.buildHeroReviewBar();
     }
 
     // 阶段高亮引导呼吸
@@ -3832,6 +3837,7 @@ export class BattleScene extends Container {
     this.busy = true;
     this.cancelDrag();
     try {
+    const motionReady = this.engine.run.characterId === 'xuanfu' ? prepareBattleMotion(this.engine.run.realm) : undefined;
     const handSnapshot = this.engine.selectedDice();
     const cursedCastIds = new Set(handSnapshot.filter((d) => d.blinded).map((d) => d.id));
     // 出手瞬间驱散所选 5 颗骰子上的黑焰诅咒，重绘时直接揭晓真身并爆出紫黑焰星！
@@ -4198,6 +4204,7 @@ export class BattleScene extends Container {
     }
     await delay(315);
 
+    await motionReady;
     // 5. 后 3 档逐级太虚止时 / 九天剑域 / 万剑归墟时停（时停期间大招铭文居中亮相于对战区正中央！）
     if (tier >= 4) {
       const dur = [1150, 1360, 1580][tier - 4] ?? 1150;
@@ -4217,8 +4224,10 @@ export class BattleScene extends Container {
       tier,
       foeId: stBefore.foeId,
     };
-    soundEngine.attackHit(tier);
-    await delay(469);
+    const start = this.arenaEngine.action.start;
+    const waitUntil = (ms: number) => delay(Math.max(0, start + ms - performance.now()));
+    const xuanfu = this.engine.run.characterId === 'xuanfu';
+    await waitUntil(xuanfu ? HIT_MS : 469);
 
     soundEngine.sound(180, 0.2, 0.07, 0.26);
     soundEngine.sound(980, 0.15, 0.12, 1, 0, 'noise');
@@ -4234,10 +4243,9 @@ export class BattleScene extends Container {
     if (outcome.score.bossReduced) this.showToast(`⚠ ${outcome.score.bossReduced}`, 2.5);
     else if (outcome.events.length) this.showToast(outcome.events[0], 2.5);
 
-    // 根据档位给 PixelFX 完整余韵时间（0~1 档干净利落，2~3 档炎柱/天雷充分舒展，4~6 档大招完整演绎烟尘与余爆！）
-    const postHoldMs = tier >= 6 ? 1280 : tier >= 4 ? 1020 : tier >= 2 ? 840 : 620;
+    // 怪物存活也必须演完玩家施法，反击弹道到达主角时才更新气血。
     if (!outcome.enemyKilled) {
-      await delay(Math.min(960, postHoldMs));
+      await waitUntil(xuanfu ? COUNTER_HIT_MS : 1160);
       this.castBanner.removeChildren().forEach((c) => c.destroy({ children: true }));
       soundEngine.counterSfx(stBefore.foeId);
       // 怪物反击命中的这一帧再扣道士血条并震动
@@ -4247,7 +4255,7 @@ export class BattleScene extends Container {
       this.showCounterText(`${stBefore.move}  −${fmtHp(outcome.playerDamageHalf)} 血`);
       await delay(495);
     } else {
-      await delay(postHoldMs);
+      await waitUntil(xuanfu ? ATTACK_MS : 1250);
     }
 
     // 收尾复位火焰与横幅

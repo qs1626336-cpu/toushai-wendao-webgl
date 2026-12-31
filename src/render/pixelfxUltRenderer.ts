@@ -1,3 +1,4 @@
+import { HERO_SCALE } from './xuanfuMotion';
 /**
  * PixelFX 双缓冲高精像素全 7 档 × 四境界进化技能渲染器（玄符道 0~6 档 × 炼气/筑基/元婴/化神）
  *
@@ -1613,8 +1614,9 @@ export class PixelFXUltRenderer {
     ey: number,
     floorY: number,
   ): void {
-    const castX = hx + 40;
-    const castY = hy - 68;
+    // 逐帧量取攻击第 21 帧指尖 / 金丹中心，换算到半分辨率特效层。
+    const castX = hx + round([85, 78, 73, 41][rt] * HERO_SCALE / 2);
+    const castY = hy - round([205, 204, 207, 211][rt] * HERO_SCALE / 2);
     const prog = clamp01((u - 0.08) / 0.38);
     const postDur = max(0.7, pfxActionDuration(tier) - 0.44);
     const q = clamp01((u - 0.44) / postDur);
@@ -1691,8 +1693,9 @@ export class PixelFXUltRenderer {
           const lp = clamp01((prog - row * 0.10) / (1 - row * 0.10));
           if (lp <= 0.02 || lp >= 1) continue;
           const k = lp ** 1.45;
-          const x = castX + 12 + (ex - castX) * k;
-          const y = castY + (ey - castY) * k + j * (14 + rt * 2.5) * (1 - k * 0.82) + sin(k * PI) * j * 7;
+          const x = castX + (ex - castX) * k;
+          const spread = j * ((14 + rt * 2.5) * (1 - k * 0.82) * clamp01(lp / 0.34) + sin(k * PI) * 7);
+          const y = castY + (ey - castY) * k + 68 * Math.tanh(spread / 68);
           const ang = atan2(ey - y, max(18, ex - x));
           const isGold = rt >= 3 || (rt >= 2 && row === 0);
           this.drawPixelTalisman(
@@ -1731,7 +1734,7 @@ export class PixelFXUltRenderer {
           const lp = clamp01((prog - (i / count) * 0.28) / 0.72);
           if (lp <= 0.02 || lp >= 1) continue;
           const x = castX + lp * (ex - castX + 10);
-          const y = castY + (ey - castY) * lp + sin(lp * 14 + i * 1.6) * (16 * (1 - lp * 0.45)) - ((i % 3) - 1) * (5 + rt * 4);
+          const y = castY + (ey - castY) * lp + clamp01(lp / 0.24) * (sin(lp * 14 + i * 1.6) * (16 * (1 - lp * 0.45)) - ((i % 3) - 1) * (5 + rt * 4));
           this.drawPixelTalisman(
             p,
             x,
@@ -1751,8 +1754,9 @@ export class PixelFXUltRenderer {
         p.fade = fade;
         for (let i = 0; i < 18 + rt * 14; i++) {
           const frac = (i * 0.37 + u * 2.4) % 1;
-          const px = castX + 16 + prog * (ex - castX - 10) - frac * (100 + rt * 30);
-          const py = ey + sin(frac * 15 + i * 2) * frac * (28 + rt * 10) + r.range(-2, 2);
+          const px = castX + prog * (ex - castX) - frac * (100 + rt * 30);
+          if (px < castX) continue;
+          const py = castY + prog * (ey - castY) + sin(frac * 15 + i * 2) * frac * (28 + rt * 10) + r.range(-2, 2);
           p.dot(px, py, i % 3 === 0 ? WHITE : i % 2 ? palF[5] : palF[3], 0.95);
         }
         p.reset();
@@ -1952,9 +1956,9 @@ export class PixelFXUltRenderer {
         if (lp <= 0.02 || lp >= 1) continue;
         const lane = ((i * 7) % count) - (count - 1) * 0.5;
         const k = lp ** 1.22;
-        const x = castX + 10 + (ex - castX) * k;
-        const arcY = lane * (5.2 - rt * 0.3) * (1 - k * 0.75) + sin(lp * PI) * ((i % 2 ? -1 : 1) * (15 + (i % 4) * 5));
-        const y = castY + (ey - castY) * k + arcY;
+        const x = castX + (ex - castX) * k;
+        const arcY = lane * (5.2 - rt * 0.3) * (1 - k * 0.75) * clamp01(lp / 0.38) + sin(lp * PI) * ((i % 2 ? -1 : 1) * (15 + (i % 4) * 5));
+        const y = castY + (ey - castY) * k + 70 * Math.tanh(arcY / 70);
         const ang = atan2(ey - y, max(24, ex - x));
         const col = PAL_ELEM[i % 5];
         this.drawPixelTalisman(
@@ -2073,10 +2077,10 @@ export class PixelFXUltRenderer {
 
     // 【元婴专属标志法相】：全 7 档出招时，旋转「金丹」直接飞临敌方上空阵眼助战炮轰/引雷！
     if (rt === 2) {
-      const flyP = clamp01((u - 0.06) / 0.34);
+      const flyP = clamp01((u - 0.08) / 0.32);
       const easeOut = 1 - (1 - flyP) ** 3;
-      const orbX = hx + 90 + (ex - (hx + 90)) * easeOut;
-      const orbY = hy - 140 + (108 - (hy - 140)) * easeOut - sin(flyP * PI) * 42;
+      const orbX = hx + 73 * HERO_SCALE + (ex - (hx + 73 * HERO_SCALE)) * easeOut;
+      const orbY = hy - 207 * HERO_SCALE + (108 - (hy - 207 * HERO_SCALE)) * easeOut - sin(flyP * PI) * 42;
       const fade = u > maxDur - 0.35 ? 1 - clamp01((u - (maxDur - 0.35)) / 0.35) : clamp01(u / 0.12);
       const pulse = 1 + (u > 0.44 && u < 0.72 ? 0.32 * sin(((u - 0.44) / 0.28) * PI) : 0);
       this.drawOrbOverlay(g, orbX, orbY, (tier >= 4 ? 1.55 : 1.32) * pulse, fade * 0.96);

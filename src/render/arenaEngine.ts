@@ -1,3 +1,4 @@
+import { FX_START_MS, HIT_MS, ATTACK_MS, RELEASE_MS } from './xuanfuMotion';
 import { Sprite, Texture } from 'pixi.js';
 import type { CharacterId } from '../core/types';
 import type { GameTextures } from './assets';
@@ -25,7 +26,7 @@ const FOE_CFG = [
 
 export interface ArenaActionState {
   start: number;
-  counter: boolean;
+  counter: boolean; // 怪物存活时追加反击，不能用作跳过玩家攻击的条件
   tier: number;
   foeId: number;
 }
@@ -91,7 +92,7 @@ export class PixelArenaEngine {
   pausedMs = 0;
   /** 可选：接入标准 4×2 精灵图（行 0 待机 4 帧，行 1 施法 4 帧）后自动切换真逐帧动画 */
   heroSheet: HTMLImageElement | null = null;
-  /** 启用玄符道四阶实绘形态（炼气保留原版动态拂尘骨骼；筑基 / 元婴 / 化神启用高清 1338×374 叠加层与四阶技能进化） */
+  /** 启用玄符道四阶实绘形态（四境共用透明动画图集与四阶技能进化） */
   useRealmHero = true;
   /** 启用 PixelFX 双缓冲高精像素大招（玄符道 4/5/6 档必杀 & 超必杀样板，可在 ?qa=fx 中实时一键对比旧版） */
   usePixelFxUlts = true;
@@ -104,6 +105,7 @@ export class PixelArenaEngine {
   /** 可选：QA 静态定格帧时间戳，用于精确截屏验收每个招式峰值 */
   qaFreezeNow: number | null = null;
   action: ArenaActionState | null = null;
+  private releasedAction: ArenaActionState | null = null;
   still: ArenaStillState | null = null;
   proc: ArenaProcState | null = null;
 
@@ -427,7 +429,7 @@ export class PixelArenaEngine {
   }
 
   private isHDRealmActive(): boolean {
-    return this.useRealmHero && this.characterId === 'xuanfu' && this.realmTier >= 1;
+    return this.useRealmHero && this.characterId === 'xuanfu';
   }
 
   private drawTaoHero(t: number, x: number, y: number, a: number, hurt: number, tier = 0): void {
@@ -588,11 +590,12 @@ export class PixelArenaEngine {
     tier: number,
     counter: boolean,
   ): { color: string; alpha: number; jitterX: number; rimGlow: string; rimAlpha: number } {
-    if (!this.action || u < 0.45) {
+    const contact = (HIT_MS - FX_START_MS) / 1000;
+    if (!this.action || u < contact) {
       return { color: '', alpha: 0, jitterX: 0, rimGlow: '', rimAlpha: 0 };
     }
     const dur = counter ? 0.36 : tier >= 6 ? 1.25 : tier >= 4 ? 1.05 : tier >= 2 ? 0.68 : 0.48;
-    const hu = u - 0.45;
+    const hu = u - contact;
     if (hu < 0 || hu > dur) {
       return { color: '', alpha: 0, jitterX: 0, rimGlow: '', rimAlpha: 0 };
     }
@@ -1678,8 +1681,8 @@ export class PixelArenaEngine {
         for (let k = 0; k < 28; k++) this.rect(k % 3 ? '#ff5226' : '#ffeb85', bx + k * 4, y + sin(k * 2.1 + t * 20) * 18, 3, 2);
       }
     }
-    if (u > 1.08 && u < 1.5) {
-      const q = span(1.08, 0.4);
+    if (u > 1.16 && u < 1.56) {
+      const q = span(1.16, 0.4);
       const hx = 95;
       const hy = 91;
       const cols = ['#ff8345', '#ff3648', '#7eeeff', '#d9a941', '#7cf072', '#7e98c9', '#b688ff', '#ff384c', '#6ee84f', '#ff4426'];
@@ -1730,21 +1733,28 @@ export class PixelArenaEngine {
     this.ctx.fillRect(0, 0, 500, 150);
 
     const t = ((this.still?.start ?? effectiveNow) - this.pausedMs) / 1000;
-    const u = this.action ? (effectiveNow - this.action.start) / 1000 : -1;
+    let ageMs = this.action ? effectiveNow - this.action.start : -1;
+    // 掉帧跨过指尖闪光时，让人物与技能一起显示发射帧一次。定格审核保留指定时间。
+    if (this.action && this.characterId === 'xuanfu' && this.qaFreezeNow === null &&
+        this.releasedAction !== this.action && ageMs >= RELEASE_MS) {
+      this.releasedAction = this.action;
+      if (ageMs < RELEASE_MS + 160) ageMs = RELEASE_MS;
+    }
+    const u = this.action ? (ageMs - (this.characterId === 'xuanfu' ? FX_START_MS : 0)) / 1000 : -1;
     const span = (start: number, d: number) => clamp01((u - start) / d);
     const pulse = (a: number, b: number) => sin(PI * span(a, b));
     const pfxMaxDur = this.action ? pfxActionDuration(this.action.tier) : 1.25;
     // 精准对帧施法曲线：0~65ms 凌厉瞬间抬手剑指（赶在技能飞出前），全程保持剑指御法，78%~94% 从容收招！
-    const slash = this.action && !this.action.counter && u >= 0 && u <= pfxMaxDur
+    const slash = this.action && u >= 0 && u <= pfxMaxDur
       ? (u < 0.065
           ? u / 0.065
           : u < pfxMaxDur * 0.78
             ? 1
             : clamp01((pfxMaxDur * 0.94 - u) / (pfxMaxDur * 0.16)))
       : 0;
-    const hit = pulse(0.46, 0.32);
+    const hit = pulse((HIT_MS - FX_START_MS) / 1000, 0.32);
     const counter = this.action?.counter ? pulse(0.82, 0.48) : 0;
-    const pain = this.action?.counter ? pulse(1.08, 0.30) : 0;
+    const pain = this.action?.counter ? pulse(1.16, 0.30) : 0;
     const activeFoe = this.action?.foeId ?? this.foeId;
     const foeCfg = FOE_CFG[activeFoe] || FOE_CFG[0];
 
@@ -1765,7 +1775,7 @@ export class PixelArenaEngine {
     this.drawSceneLive(this.sceneId, t);
 
     // 3. 主角脚影、施法聚灵环与玄符/剑修角色动画
-    //    （炼气期永远走原版 tao.png / tao_cast.png 动态骨骼；筑基/元婴/化神交由原生 1338×374 高清叠加层渲染）
+    //    四境玄符道由高清层绘制，保留旧版对照入口。
     const heroX = this.characterId === 'xuanfu' ? 93 - pain * 10 : 93 + slash * 27 - pain * 10;
     const effHurt = max(pain, this.forceHurt);
     const effSlash = this.forceCastPose ? 0.85 : slash;
@@ -1801,15 +1811,19 @@ export class PixelArenaEngine {
       }
     }
 
+    // 仅压缩命中后的长尾，保持各档原有起手、弹道与受击帧。
+    const afterHit = (ATTACK_MS - HIT_MS) / 1000;
+    const contact = (HIT_MS - FX_START_MS) / 1000;
+    const fxTime = u <= contact ? u : contact + (u - contact) * max(1, (pfxMaxDur - contact) / afterHit);
     const pfxUltActive =
       this.characterId === 'xuanfu' &&
       this.usePixelFxUlts &&
-      (Boolean(this.still && (this.still.tier || 4) >= 4) || Boolean(this.action && !this.action.counter && u >= 0 && u <= pfxMaxDur));
+      (Boolean(this.still && (this.still.tier || 4) >= 4) || Boolean(this.action && fxTime >= 0 && fxTime <= pfxMaxDur));
 
     if (this.proc) this.drawProc(effectiveNow);
     if (!hdActive) {
       if (this.still && !(pfxUltActive && (this.still.tier || 4) >= 4)) this.drawStill(effectiveNow);
-      if (this.action && !(pfxUltActive && !this.action.counter)) this.drawSpell(this.action.tier, u, t);
+      if (this.action && !pfxUltActive && u >= 0) this.drawSpell(this.action.tier, u, t);
     }
     if (this.action?.counter) this.drawCounterFx(activeFoe, u, t);
 
@@ -1822,7 +1836,8 @@ export class PixelArenaEngine {
         realmTier: this.realmTier,
         t,
         u,
-        slash,
+        motionTime: this.action ? (this.action.start + ageMs - this.pausedMs) / 1000 : t,
+        ageMs,
         hurt: effHurt,
         heroX500: heroX,
         heroY500: 134,
@@ -1830,13 +1845,12 @@ export class PixelArenaEngine {
         shakeX500: shakeX,
         shakeY500: shakeY,
         tier: this.action?.tier || 0,
-        actionActive: Boolean(this.action && !this.action.counter),
-        actionDuration: pfxMaxDur,
+        actionActive: Boolean(this.action),
         still: this.still,
         effectiveNow,
         forceCastPose: this.forceCastPose,
         showOldGhost: this.showOldGhost,
-        skipHighUltSpell: Boolean(pfxUltActive),
+        skipHighUltSpell: this.usePixelFxUlts,
       });
     } else {
       this.hdRenderer.hide();
@@ -1847,9 +1861,9 @@ export class PixelArenaEngine {
       this.pfxUltRenderer.render({
         realmTier: this.realmTier,
         t,
-        u,
+        u: fxTime,
         tier: this.action ? this.action.tier : (this.still?.tier ?? 4),
-        actionActive: Boolean(this.action && !this.action.counter),
+        actionActive: Boolean(this.action),
         actionStart: this.action?.start ?? 0,
         still: this.still,
         effectiveNow,
