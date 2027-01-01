@@ -348,6 +348,11 @@ export class BattleScene extends Container {
     this.arenaEngine.sprite.position.set(ZONES.arena.x, ZONES.arena.y);
     this.arenaEngine.sprite.width = ZONES.arena.w;
     this.arenaEngine.sprite.height = ZONES.arena.h;
+    // 边框独立于血条刷新。命盘的上护角在下沿前方。
+    const arenaFrame = new Sprite(textures.battleArt.frame);
+    arenaFrame.position.set(ZONES.arena.x, ZONES.arena.y);
+    arenaFrame.width = ZONES.arena.w;
+    arenaFrame.height = ZONES.arena.h;
 
     // 2. 真实 `cup.png` 像素骰盅（anchor 0.5, 0.65 与 v14.2 `transform-origin: 50% 65%` 1:1 对齐）
     this.cupSprite = new Sprite(textures.cup);
@@ -413,8 +418,9 @@ export class BattleScene extends Container {
       this.arenaEngine.sprite,
       this.arenaEngine.hdSprite,
       this.arenaEngine.pfxSprite,
-      this.arenaHudLayer,
+      arenaFrame,
       this.tableLayer,
+      this.arenaHudLayer,
       this.sidebarLayer,
       this.tallyLayer,
       this.motionLayer,
@@ -2181,10 +2187,6 @@ export class BattleScene extends Container {
     const maxEnemyHp = Math.max(1, b.enemyMaxHP);
 
     // 主角中心位于 x = 282 + 93*(1338/500) = 531；pX = a.x + 76 = 358, pW = 346 => 中心恰为 531，与右侧妖王血条(346)完全对称！
-    const frame = new Graphics();
-    frame.texture(art('arenaTop'), 0xffffff, a.x, 0, a.w, 12);
-    frame.texture(art('arenaBottom'), 0xffffff, a.x, a.h - 12, a.w, 12);
-    this.arenaHudLayer.addChild(frame);
     const pW = 346;
     const pH = 64;
     const pX = a.x + 76;
@@ -2351,9 +2353,6 @@ export class BattleScene extends Container {
 
     const bg = new Graphics();
     bg.texture(art('surface'), 0xffffff, t.x, t.y, t.w, t.h);
-    bg.moveTo(t.x, t.y).lineTo(t.x + t.w, t.y).stroke({ color: 0x6e828c, width: 3 });
-    bg.rect(t.x, t.y + 3, t.w, 4).fill({ color: 0x0c1216 });
-    bg.rect(t.x, t.y + 7, t.w, 2).fill({ color: 0x3f5059 });
     this.tableLayer.addChild(bg);
 
     // 1. 出骰区顶部标题栏（居中于上方主舞台区，出牌后由双焰 / 终伤无缝接管）
@@ -2497,9 +2496,8 @@ export class BattleScene extends Container {
     const b = this.engine.battle;
     const { x: cx, y: cy } = ZONES.trayCenter;
 
-    const ringSp = new Sprite(art('tray'));
-    ringSp.width = ZONES.tray.w;
-    ringSp.height = ZONES.tray.h;
+    const ringSp = new Sprite(this.textures.battleArt.tray);
+    ringSp.scale.set(ZONES.tray.scale);
     ringSp.position.set(ZONES.tray.x, ZONES.tray.y);
     this.tableLayer.addChild(ringSp);
 
@@ -2534,9 +2532,9 @@ export class BattleScene extends Container {
 
       const btn = new Container();
       btn.position.set(cx, cy);
-      const medSp = new Sprite(art('medal'));
+      const medSp = new Sprite(this.textures.battleArt.button);
       medSp.anchor.set(0.5);
-      fitSprite(medSp, 118, 118);
+      medSp.scale.set(ZONES.tray.scale);
       if (disabled) {
         medSp.tint = 0x708088;
         medSp.alpha = 0.65;
@@ -2573,8 +2571,8 @@ export class BattleScene extends Container {
             : `本局可重摇 ${b.redraw} 次`;
     const note = makeText(noteStr, 17, 0xf4f2f0, { bold: true, stroke: 0x131822 });
     note.anchor.set(0.5, 0.5);
-    note.position.set(cx, 782);
-    if (note.width > 198) note.scale.set(198 / note.width);
+    note.position.set(cx, ZONES.tray.y + ZONES.tray.h - 34 * ZONES.tray.scale);
+    if (note.width > 144) note.scale.set(144 / note.width);
     this.noteTextNode = note;
     this.tableLayer.addChild(note);
   }

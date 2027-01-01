@@ -1,7 +1,7 @@
 import { installStoneArt } from './stoneArt';
 import { XUANFU_SHEETS } from './xuanfuSheets';
 import { motionPath } from './xuanfuMotion';
-import { Assets, Texture, TextureSource } from 'pixi.js';
+import { Assets, Rectangle, Texture, TextureSource } from 'pixi.js';
 import { CHARMS, ELEMENTS } from '../core/rules';
 import type { ElementType } from '../core/types';
 import {
@@ -22,6 +22,7 @@ export interface TitleTextures {
 }
 
 export interface GameTextures {
+  battleArt: { frame: Texture; tray: Texture; button: Texture };
   tao: Texture;
   demon: Texture;
   cup: Texture;
@@ -165,6 +166,7 @@ export async function loadCoreTextures(
   // 仅需 Pixi Texture 的素材（UI、骰盅、33 张高清 WebP 图标）
   const pixiOnlyManifest: Array<[string, string, 'nearest' | 'linear']> = [
     ['cup', './assets/cup.png', 'nearest'],
+    ['battle', './assets/ui/battle.webp', 'linear'],
   ];
   for (const u of ['guide', 'menu', 'reset', 'sound-on', 'sound-off']) {
     pixiOnlyManifest.push([`ui_${u}`, `./assets/ui/${u}.png`, 'nearest']);
@@ -264,6 +266,11 @@ export async function loadCoreTextures(
   bump();
 
   return {
+    battleArt: {
+      frame: new Texture({ source: map.battle.source, frame: new Rectangle(0, 0, 1338, 374) }),
+      tray: new Texture({ source: map.battle.source, frame: new Rectangle(0, 378, 460, 444) }),
+      button: new Texture({ source: map.battle.source, frame: new Rectangle(464, 378, 118, 118) }),
+    },
     tao: textureFromImg(taoImg, 'nearest'),
     demon: textureFromImg(demonImg, 'nearest'),
     cup: map.cup,

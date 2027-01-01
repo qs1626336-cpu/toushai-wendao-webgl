@@ -8,6 +8,14 @@
 
 ---
 
+## 2027-01-01 战场边框与命盘定稿
+
+- **素材**。[`battle.webp`](./public/assets/ui/battle.webp) 是战斗专用图集。[`assets.ts`](./src/render/assets.ts) 在战斗资源预载时生成 `battleArt`，按 `[x, y, 宽, 高]` 切出完整战场边框 `[0, 0, 1338, 374]`、命盘 `[0, 378, 460, 444]` 和圆钮 `[464, 378, 118, 118]`。旧石刻图集里的 `medal` 仍供弹窗使用。
+- **遮挡关系**。[`battleScene.ts`](./src/render/battleScene.ts) 将完整边框放在战场画面及特效之上、操作台和血条之下。血条刷新时边框保持原位。命盘上护角压住战场下沿，右上护角遮住战场右下角的一部分。操作台顶部的重复横线已移除。
+- **布局**。[`layout.ts`](./src/render/layout.ts) 以 1620×818 为逻辑舞台。战场下沿在 `y = 374`，命盘顶边在 `y = 360`，右边对齐 `x = 1620`。底图按 `455 / 444` 等比缩放，底部护角到操作台底线约 7 像素。盘心、圆钮、新骰落点和重摇横幅随命盘定位，重摇提示限宽 144 像素。
+- **验收**。用 `/?qa=seed` 检查四边与两个上护角，连续两次点击「投骰」，先看三颗存骰归位，再检查五颗新骰、重摇按钮与横幅。已核对桌面浏览器投骰前后和横屏手机模拟画面。
+- **真机进度**。新版 iOS 包已签名，包内网页资源与本次构建一致。安装时 iPhone 16 Pro Max 不可达，待重新连接后覆盖安装，再验证横屏边距、投骰与重摇、断网重启和存档恢复。
+
 ## iOS 离线版真机结果与后续美术流程
 
 2027 年 1 月 1 日，开发者用 iPhone 16 Pro Max 实测了基于 `291a721` 的离线测试包。Mac 使用 Xcode 27.3，工程通过 Capacitor 9.2.1 将同一份 WebGL 构建和资源打包进 App。横屏运行，桌面图标采用封面白衣修士背影。
@@ -29,7 +37,7 @@
 - **PixiJS v8 `stonePlate` 命中铁律（`src/render/theme.ts`）**：`Graphics.texture()` 指令不含 `path`，`GraphicsContext.containsPoint()` 会直接跳过。`createButton` 已显式设置 `c.hitArea = new Rectangle(0, 0, opts.w, opts.h)`，并仅对非 `touch` 输入渲染悬停态、补齐 `pressed` 校验与 `pointerupoutside` / `pointercancel` 复位。后续新增任何仅用 `texture()` 绘制的可点击组件都必须显式设置 `hitArea` 或垫透明 `fill`。
 - **`rivet` 图块去暗痕（`src/render/stoneArt.ts`）**：`installStoneArt()` 仅对 `rivet`（`[1658, 1504, 211, 96]`）的中央区域（`x: 30..189, y: 19..72`）做渐变填充去暗痕，保留四角铆钉、外框与斜角高光，无需重新有损压缩整张 `stone-ui.webp`。
 - **流式背景音与 iOS 音频会话（`src/audio/sound.ts`、`src/main.ts`、`ios/App/App/AppDelegate.swift`）**：第一秘境 `mountain.mp3` 改为流式 `HTMLAudioElement`（`loop` / `preload="auto"` / `playsinline`），在 `unlock()` 同步手势栈内直接 `play()`；开关音乐、切后台、切秘境与 `duck()` 全部联动；`AudioContext` 增加 `onstatechange` 与 `interrupted` 恢复，音频拉取失败时清理 `cache` 允许重试；iOS 端设置 `AVAudioSession` 为 `.playback` + `.mixWithOthers`。
-- **开局择符与投骰盘对齐（`src/render/modals.ts`、`src/render/battleScene.ts`）**：移除 `buildOpeningOffer` 多余 `corners` 装饰；移除 `arenaHudLayer` 冗余 `stroke` 与 `bracket` 角标；`tray` 对齐 `ZONES.tray`（`1160, 374, 460×444`），重摇提示文字改为 `anchor(0.5, 0.5)` 居中于 `y = 782`。
+- **开局择符与战场装饰**。移除 `buildOpeningOffer` 多余的 `corners` 装饰及 `arenaHudLayer` 的重复描边与 `bracket` 角标。最新边框和命盘坐标见文首定稿。
 
 ## 玄符道四境待机与施法
 
@@ -212,6 +220,7 @@ npx vite preview --host 127.0.0.1 --port 4173 --strictPort
 4. 等待 Pages 部署成功。比对公网 `webgl/index.html` 所引用的入口脚本与本地构建结果，再检查关键素材和游戏画面。若仍返回旧版，检查部署状态与缓存，区分源码已推送、部署已提交和试玩已生效。
 
 ### 内置 `?qa=` 视觉自检快捷入口（不影响正常游玩）
+  - `/?qa=seed` — 首局战场、命盘护角、投骰与重摇
 - **V18 新美术、黑市重构、仙品流光 & 升阶底色**：
   - `/?qa=shop` / `/?qa=shop4` — 黑市 4 格（左图右文符箓 + 去框奇珍大图 + 206px 动态主角大展窗 + 仙品流光 + 新金铜钱）
   - `/?qa=ascend_info` / `/?qa=ascend_cup` / `/?qa=ascend_luck` / `/?qa=ascend_ok` / `/?qa=ascend_fail`

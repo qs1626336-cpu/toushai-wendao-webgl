@@ -4,11 +4,17 @@
 
 > 旧版非 WebGL 架构已正式停止更新；后续所有功能迭代均在本仓库（`toushai-wendao-webgl`）开发，并仅将 `dist/` 构建产物同步至 `toushai-wendao/webgl/` 发布线上预览。
 
-- **当前版本**：**V18.7.1** (`18.7.1`，2026-12-31)
+- **当前版本**：**V18.7.1**（`18.7.1`，最后更新于 2027-01-01）
 - **在线试玩预览（GitHub Pages）**：https://qs1626336-cpu.github.io/toushai-wendao/webgl/
 - **版本更新日志**：[`CHANGELOG.md`](./CHANGELOG.md)
 - **跨机接力开发必读交接文档**：[`HANDOFF_WEBGL.md`](./HANDOFF_WEBGL.md)
 - **终极版策划蓝图**：[`docs/终极版规划草案.md`](./docs/%E7%BB%88%E6%9E%81%E7%89%88%E8%A7%84%E5%88%92%E8%8D%89%E6%A1%88.md)
+
+## 2027-01-01 战场边框与投骰命盘
+
+战场四边和四角已补齐，操作台横线不再遮住下沿。重新切分了命盘和投骰按钮，清除了盘顶混入的战场边框和按钮下的残留金边。命盘以右上角为基准等比放大约 2.5%，两枚上护角压住战场下沿，底部留白约 7 个逻辑像素。
+
+已在浏览器核对投骰前、五颗新骰落盘后及手机横屏模拟画面。iOS 离线包已构建并通过签名和资源校验，iPhone 暂时无法连接，待重新连接后覆盖安装并验收。
 
 ## iOS 离线版真机测试与美术验收
 
@@ -28,7 +34,7 @@
 - **石刻按钮热区与触屏交互**：`createButton` 显式设置 `hitArea = new Rectangle(0, 0, w, h)`（修复 PixiJS v8 `Graphics.texture()` 不参与点击命中导致需先点文字才能激活按钮热区的问题），并仅在非 `touch` 输入时显示悬停高亮，补齐 `pressed` 校验与 `pointerupoutside` / `pointercancel` 复位。
 - **`rivet` 按钮去暗痕**：`installStoneArt()` 离屏平滑修复「对局详情 / 牌型规则」共用 `rivet` 图块中央的两条横向暗痕，保留四角铆钉与外框斜角高光。
 - **移动端背景音流式播放与 iOS 音频会话**：`mountain.mp3` 改用流式 `HTMLAudioElement` 并在首次手势同步栈内直接 `play()`，避免解码 60 秒立体声 MP3 的阻塞与延迟；新增 `touchend` / `click` 解锁、`AudioContext.onstatechange` 与 `interrupted` 状态恢复；iOS 端在 `AppDelegate.swift` 配置 `AVAudioSession` 为 `.playback` + `.mixWithOthers`，确保静音键下仍可正常播放并自由开关。
-- **开局择符与投骰盘视觉对齐**：移除开局三选一面板多余四角装饰；移除战场外框重叠描边与 `bracket` 角标，投骰盘 `tray` 精确对齐 `ZONES.tray`（`1160, 374, 460×444`），重摇提示文字垂直居中于底部横幅（`y = 782`）。
+- **开局择符与战场装饰**：移除开局三选一面板多余四角装饰、战场重叠描边与 `bracket` 角标。当前命盘位置和边框见上方最新调整。
 
 ### V18.7.1 开屏视频全端兼容预缓冲与大厅视觉精修
 

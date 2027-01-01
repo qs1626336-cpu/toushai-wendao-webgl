@@ -44,16 +44,27 @@ export function computeStageViewport(
   };
 }
 
+// 命盘右上角与战场对齐，两枚上护角压住下沿。等比放大后底部留出约 7px。
+const arena = { x: 282, y: 0, w: 1338, h: 374 } as const;
+const trayScale = 455 / 444;
+const tray = {
+  x: arena.x + arena.w - 460 * trayScale,
+  y: arena.y + arena.h - 14,
+  w: 460 * trayScale,
+  h: 444 * trayScale,
+  scale: trayScale,
+} as const;
+
 /** 固定 1620 × 818 舞台内的精确分区坐标（复刻并拓宽 v14.2 双大区界面） */
 export const ZONES = {
   sidebar: { x: 0, y: 0, w: 282, h: 818 },
-  arena: { x: 282, y: 0, w: 1338, h: 374 },
+  arena,
   table: { x: 282, y: 374, w: 1338, h: 444 },
-  middle: { x: 282, y: 374, w: 878, h: 444 },
-  tray: { x: 1160, y: 374, w: 460, h: 444 },
-  trayCenter: { x: 1390, y: 586, r: 196 },
+  middle: { x: 282, y: 374, w: tray.x - 282, h: 444 },
+  tray,
+  trayCenter: { x: tray.x + tray.w / 2, y: tray.y + 212 * trayScale, r: 196 * trayScale },
   castOrigin: { x: 318, y: 492, size: 112, gap: 18 },
   holdOrigin: { x: 468, y: 696, size: 98, gap: 24 },
-  freshRingR: 130,
+  freshRingR: 130 * trayScale,
   freshSize: 82,
 } as const;

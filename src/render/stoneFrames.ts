@@ -3,7 +3,6 @@ export const frames = {
   sidebar: [3, 3, 324, 933],
   rail: [332, 3, 333, 928],
   rightEdge: [670, 3, 154, 928],
-  tray: [829, 3, 518, 505],
   sealed: [1352, 3, 240, 364],
   subcard: [1597, 3, 238, 358],
   card: [3, 941, 300, 313],
@@ -52,6 +51,4 @@ export const frames = {
   railBottom: [3, 1868, 1360, 35],
   carving: [1368, 1868, 436, 32],
   divider: [3, 1908, 926, 23],
-  arenaBottom: [3, 1936, 1473, 20],
-  arenaTop: [3, 1961, 1520, 19],
 } as const;
