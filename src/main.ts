@@ -50,8 +50,11 @@ async function boot(): Promise<void> {
 
   const titleTex = await titleReady;
 
-  window.addEventListener('pointerdown', () => soundEngine.unlock(), { passive: true });
-  window.addEventListener('keydown', () => soundEngine.unlock());
+  const unlockAudio = () => soundEngine.unlock();
+  window.addEventListener('pointerdown', unlockAudio, { passive: true });
+  window.addEventListener('touchend', unlockAudio, { passive: true });
+  window.addEventListener('click', unlockAudio, { passive: true });
+  window.addEventListener('keydown', unlockAudio);
 
   // 约束比例舞台容器（1620 × 818，约 1.98:1）+ 外缘玄铁微框，避免桌面拉伸与 iPhone 边缘控件冲突
   const stageFrame = new Graphics();

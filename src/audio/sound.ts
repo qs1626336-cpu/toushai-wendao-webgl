@@ -106,6 +106,7 @@ export class SoundEngine {
   private musicBus: GainNode | null = null;
   private duckBus: GainNode | null = null;
   private mountainGain: GainNode | null = null;
+  private mountainSrc: AudioBufferSourceNode | null = null;
   private synthGain: GainNode | null = null;
   private synthIn: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
@@ -141,9 +142,13 @@ export class SoundEngine {
 
   private fetchClip(id: string): Promise<ArrayBuffer | null> {
     if (!this.cache[id]) {
-      this.cache[id] = fetch(`./audio/${id}.mp3`, { priority: id === 'mountain' ? 'low' : 'auto' })
+      this.cache[id] = fetch(`./audio/${id}.mp3`, { priority: 'auto' })
         .then((r) => (r.ok ? r.arrayBuffer() : null))
-        .catch(() => null);
+        .catch(() => null)
+        .then((buf) => {
+          if (!buf) delete this.cache[id];
+          return buf;
+        });
     }
     return this.cache[id];
   }
@@ -214,9 +219,30 @@ export class SoundEngine {
         for (let i = 0; i < ex.length; i++) ex[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sr * 0.008));
 
         this.applyMix();
+        a.onstatechange = () => {
+          this.applyMix();
+        };
       }
     } catch {
       this.ctx = null;
+    }
+  }
+
+  private ensureMountainPlaying(): void {
+    const a = this.ctx;
+    if (!a || a.state !== 'running' || !this.mountainGain || !this.decoded.mountain || this.mountainSrc) return;
+    try {
+      const src = a.createBufferSource();
+      src.buffer = this.decoded.mountain;
+      src.loop = true;
+      src.connect(this.mountainGain);
+      src.onended = () => {
+        if (this.mountainSrc === src) this.mountainSrc = null;
+      };
+      src.start();
+      this.mountainSrc = src;
+    } catch {
+      this.mountainSrc = null;
     }
   }
 
@@ -224,10 +250,13 @@ export class SoundEngine {
     if (!this.ctx) this.prepareContext();
     if (!this.ctx) return;
     try {
-      if (this.ctx.state === 'suspended') {
-        this.ctx.resume().then(() => this.syncSceneSynth()).catch(() => {});
+      const st = this.ctx.state as AudioContextState | 'interrupted';
+      if (st === 'suspended' || st === 'interrupted') {
+        this.ctx.resume().then(() => {
+          this.applyMix();
+        }).catch(() => {});
       } else {
-        this.syncSceneSynth();
+        this.applyMix();
       }
 
       const a = this.ctx;
@@ -240,13 +269,7 @@ export class SoundEngine {
             buf.slice(0),
             (buffer) => {
               this.decoded[id] = buffer;
-              if (id === 'mountain' && this.mountainGain) {
-                const src = a.createBufferSource();
-                src.buffer = buffer;
-                src.loop = true;
-                src.connect(this.mountainGain);
-                src.start();
-              }
+              if (id === 'mountain') this.ensureMountainPlaying();
             },
             () => { this.started[id] = false; },
           );
@@ -260,6 +283,7 @@ export class SoundEngine {
   setFlags(musicOn: boolean, soundOn: boolean): void {
     this.musicOn = musicOn;
     this.soundOn = soundOn;
+    if (musicOn || soundOn) this.unlock();
     this.applyMix();
   }
 
@@ -628,6 +652,9 @@ export class SoundEngine {
     if (this.mountainGain) {
       this.mountainGain.gain.cancelScheduledValues(t);
       this.mountainGain.gain.setTargetAtTime(useSynth ? 0 : 1, t, 0.22);
+    }
+    if (!useSynth && this.musicOn && !hidden && a.state === 'running') {
+      this.ensureMountainPlaying();
     }
     if (this.synthGain) {
       this.synthGain.gain.cancelScheduledValues(t);

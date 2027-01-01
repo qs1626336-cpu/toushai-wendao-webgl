@@ -11,6 +11,24 @@ export function installStoneArt(image: HTMLImageElement) {
   source.scaleMode = 'linear';
   for (const key of Object.keys(frames) as Art[]) {
     const [x, y, w, h] = frames[key];
+    if (key === 'rivet') {
+      // 仅修复 rivet 图块中央自带的两条横向暗痕，保留四角铆钉、外框与斜角高光不变。
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const g = cv.getContext('2d')!;
+      g.drawImage(image, x, y, w, h, 0, 0, w, h);
+      const grad = g.createLinearGradient(0, 19, 0, 72);
+      grad.addColorStop(0, '#485464');
+      grad.addColorStop(0.5, '#404f61');
+      grad.addColorStop(1, '#465464');
+      g.fillStyle = grad;
+      g.fillRect(30, 19, 159, 53);
+      const rivetTex = Texture.from(cv);
+      rivetTex.source.scaleMode = 'linear';
+      regions.set(key, rivetTex);
+      continue;
+    }
     regions.set(key, new Texture({ source, frame: new Rectangle(x, y, w, h) }));
   }
 }

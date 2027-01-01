@@ -1,5 +1,5 @@
 import { art, corners, stonePlate, type Art } from './stoneArt';
-import { Container, Graphics, Sprite, Text, TextStyle, type Texture } from 'pixi.js';
+import { Container, Graphics, Rectangle, Sprite, Text, TextStyle, type Texture } from 'pixi.js';
 import type { ElementType } from '../core/types';
 
 /** 1:1 还原 v14.2 玄铁石刻 + 冷银铆钉 + 温润锻金配色体系 */
@@ -234,14 +234,33 @@ export function createButton(opts: {
   drawBg(false, false);
 
   if (!opts.disabled) {
+    // stonePlate 仅生成 texture 指令，PixiJS v8 的 GraphicsContext.containsPoint 会跳过 texture。
+    // 必须显式设置容器 hitArea，保证首次点击按钮任意位置都能命中，而不是必须先点到文字。
+    c.hitArea = new Rectangle(0, 0, opts.w, opts.h);
     c.eventMode = 'static';
     c.cursor = 'pointer';
-    c.on('pointerover', () => drawBg(true, false));
-    c.on('pointerout', () => drawBg(false, false));
-    c.on('pointerdown', () => drawBg(true, true));
-    c.on('pointerup', () => {
-      drawBg(true, false);
-      opts.onClick();
+    let pressed = false;
+    c.on('pointerover', (e) => {
+      if (e.pointerType !== 'touch') drawBg(true, pressed);
+    });
+    c.on('pointerout', () => {
+      drawBg(false, false);
+    });
+    c.on('pointerdown', (e) => {
+      pressed = true;
+      drawBg(e.pointerType !== 'touch', true);
+    });
+    const cancel = () => {
+      pressed = false;
+      drawBg(false, false);
+    };
+    c.on('pointerupoutside', cancel);
+    c.on('pointercancel', cancel);
+    c.on('pointerup', (e) => {
+      const wasPressed = pressed;
+      pressed = false;
+      drawBg(e.pointerType !== 'touch', false);
+      if (wasPressed) opts.onClick();
     });
   } else {
     c.alpha = 0.76;
