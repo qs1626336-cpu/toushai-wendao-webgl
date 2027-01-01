@@ -1,4 +1,4 @@
-import { BattleMotion, drawIdle, HERO_SCALE } from './xuanfuMotion';
+import { BattleMotion, drawIdle, HERO_SCALE, idleTick } from './xuanfuMotion';
 import { drawYuanyingHalo } from './yuanyingHalo';
 import { Sprite, Texture } from 'pixi.js';
 import type { CharacterId } from '../core/types';
@@ -13,6 +13,12 @@ const HD_W = ZONES.arena.w; // 1338
 const HD_H = ZONES.arena.h; // 374
 const SX = HD_W / 500; // 2.676
 const SY = HD_H / 150; // 2.4933
+
+// 大厅布局沿用 608×634 坐标系，原图每个像素在离屏画布中占 2×2 像素。
+const HALL_W = 608;
+const HALL_H = 634;
+const HALL_HERO_SCALE = 1.46;
+const HALL_DENSITY = 2 / HALL_HERO_SCALE;
 
 const ELEM_COLS = ['#ffda56', '#62efad', '#6ecbff', '#ff7766', '#d6a1ff'] as const;
 
@@ -57,7 +63,7 @@ export class RealmHeroHDRenderer {
   private taoSilCanvas: HTMLCanvasElement;
   private taoSilCtx: CanvasRenderingContext2D;
   private lastPortraitMs = 0;
-  private lastHallMs = 0;
+  private lastHallTick = -1;
   private textures: HeroTextures;
 
   constructor(textures: HeroTextures) {
@@ -87,13 +93,12 @@ export class RealmHeroHDRenderer {
     this.portraitTexture = Texture.from(this.portraitCanvas);
     this.portraitTexture.source.scaleMode = 'linear';
 
-    // 选角大厅四阶试炼实时展示画布（608×634 2×超清：透明底炼气/筑基/元婴/化神全动态待机）
+    // 整数倍复制像素，最后由 Pixi 一次采样到屏幕，避免连续两次平滑缩放。
     this.hallCanvas = document.createElement('canvas');
-    this.hallCanvas.width = 608;
-    this.hallCanvas.height = 634;
+    this.hallCanvas.width = round(HALL_W * HALL_DENSITY);
+    this.hallCanvas.height = round(HALL_H * HALL_DENSITY);
     this.hallCtx = this.hallCanvas.getContext('2d')!;
-    this.hallCtx.imageSmoothingEnabled = true;
-    this.hallCtx.imageSmoothingQuality = 'high';
+    this.hallCtx.imageSmoothingEnabled = false;
     this.hallTexture = Texture.from(this.hallCanvas);
     this.hallTexture.source.scaleMode = 'linear';
 
@@ -220,21 +225,20 @@ export class RealmHeroHDRenderer {
 
   /** 为选角大厅渲染透明底「四阶动态待机主角」（608×634，脚底对齐 footY=564 并由外层舞台落到背景地面） */
   renderHallShowcase(characterId: CharacterId, realmTier: number, t: number, _sceneId: number, force = false): void {
-    const now = performance.now();
-    if (!force && now - this.lastHallMs < 24) return;
-    this.lastHallMs = now;
+    const tick = idleTick(t);
+    if (!force && tick === this.lastHallTick) return;
+    this.lastHallTick = tick;
 
-    const hw = this.hallCanvas.width; // 608
-    const hh = this.hallCanvas.height; // 634
     const prevCtx = this.ctx;
     this.ctx = this.hallCtx;
     const g = this.ctx;
 
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, hw, hh);
+    g.clearRect(0, 0, this.hallCanvas.width, this.hallCanvas.height);
+    g.scale(HALL_DENSITY, HALL_DENSITY);
 
     // 以面部中心为横向基准，抵消各原画头部相对靴底的偏移。战斗坐标保持不变。
-    const footX = [294, 310, 302, 301][realmTier] ?? hw / 2;
+    const footX = [294, 310, 302, 301][realmTier] ?? HALL_W / 2;
     const footY = 564;
 
     const auraCol = realmTier >= 3 ? '#ffd868' : realmTier === 2 ? '#6ee8ff' : realmTier === 1 ? '#5ef0b4' : '#7ef2c2';
@@ -253,8 +257,8 @@ export class RealmHeroHDRenderer {
     g.restore();
 
     if (characterId === 'xuanfu') {
-      drawIdle(g, this.textures.rawImages.xuanfuRealms.idle, realmTier, t, footX, footY, 1.46);
-      if (realmTier === 2) drawYuanyingHalo(g, footX, footY, 1.46, t);
+      drawIdle(g, this.textures.rawImages.xuanfuRealms.idle, realmTier, t, footX, footY, HALL_HERO_SCALE, 'hall');
+      if (realmTier === 2) drawYuanyingHalo(g, footX, footY, HALL_HERO_SCALE, t);
     } else {
       // 炼气期：复刻原版 6 部件动态拂尘/飘带/呼吸像素骨骼（72 * 5.2 = 374px，与高三阶身高完全齐平！）
       this.drawLianqiDynamicRig(footX, footY, 5.25, t, false);
@@ -270,7 +274,7 @@ export class RealmHeroHDRenderer {
     for (let i = 0; i < 12; i++) {
       const ph0 = (t * (0.22 + (i % 3) * 0.06) + i * 0.173) % 1;
       const spread = (((i * 89) % 300) - 150) * (1 - ph0 * 0.25);
-      const px = max(42, min(hw - 42, footX + spread + sin(t * 1.1 + i * 2.1) * 16));
+      const px = max(42, min(HALL_W - 42, footX + spread + sin(t * 1.1 + i * 2.1) * 16));
       const py = footY - 16 - ph0 * (footY - 72);
       const edgeFade = max(0, min(1, 1 - abs(px - footX) / 195));
       const a = sin(ph0 * PI) * 0.68 * edgeFade;

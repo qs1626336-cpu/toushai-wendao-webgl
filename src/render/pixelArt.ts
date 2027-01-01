@@ -332,7 +332,6 @@ export function stepFlameSurface(state: FlameSurface, t: number, dt: number, isF
 }
 
 export interface BaguaTextures {
-  ring: Texture;
   ringGlow: Texture;
   taijiSeal: Texture;
   medallion: Texture;
@@ -345,14 +344,11 @@ export interface BaguaTextures {
   emptyGem: Texture;
 }
 
-/** 1:1 像素级复刻 v14.2 139×139 玄铁五行八卦石盘 + 引导发光层 + 41×41 太极徽章 + 57×57 四铆钉锻金圆钮 */
 export function buildBaguaTextures(): BaguaTextures {
-  const ringCv = document.createElement('canvas');
   const glowCv = document.createElement('canvas');
   const sealCv = document.createElement('canvas');
-  ringCv.width = ringCv.height = glowCv.width = glowCv.height = 139;
+  glowCv.width = glowCv.height = 384;
   sealCv.width = sealCv.height = 41;
-  const ring = ringCv.getContext('2d')!;
   const glowC = glowCv.getContext('2d')!;
   const seal = sealCv.getContext('2d')!;
   const plot = (c: CanvasRenderingContext2D, x: number, y: number, color: string, w = 1, h = w) => {
@@ -360,86 +356,27 @@ export function buildBaguaTextures(): BaguaTextures {
     c.fillRect(round(x), round(y), w, h);
   };
 
-  for (let j = -69; j <= 69; j++) {
-    for (let i = -69; i <= 69; i++) {
-      const d = Math.hypot(i, j);
-      const r = round(d);
-      const u = abs(i);
-      const v = abs(j);
-      if (d > 68.6) continue;
-      let c: string | null = null;
-      let gc: string | null = null;
-      if (r === 68) c = '#0a1014';
-      else if (r === 67) c = i + j < -12 ? '#8c9fa8' : i + j > 16 ? '#44545c' : '#657780';
-      else if (r === 66) { c = i + j < 0 ? '#6e818a' : '#3b4a52'; gc = '#d9b25c'; }
-      else if (r === 65) c = '#10181d';
-      else if (r === 64) c = '#3a4b54';
-      else if (r === 63) c = '#141d23';
-      else {
-        const grain = ((i * 19 + j * 37) & 15) === 0;
-        c = d < 24 ? '#1d2830' : d < 46 ? (grain ? '#1f2c34' : '#1a242b') : (grain ? '#182229' : '#151e24');
-        if (r === 18) c = '#0e161b';
-        else if (r === 17) { c = i + j < 0 ? '#7c9099' : '#4d5f68'; gc = '#ffe08a'; }
-        else if (r === 16) { c = i + j < 0 ? '#9e8452' : '#615135'; gc = '#f5c458'; }
-        else if (r === 15) c = '#0f171c';
-        else if (d < 15) {
-          c = r === 11 ? '#2a3942' : (r <= 3 ? '#5e533c' : '#121a20');
-          if (r < 11 && (u === 0 || v === 0) && d > 4) c = '#2b3a44';
-        } else {
-          const onAxis = d > 18 && d < 62 && (u === 0 || v === 0 || abs(u - v) === 0);
-          const onAxisSh = d > 18 && d < 62 && ((u === 1 && j !== 0) || (v === 1 && i !== 0) || (abs(u - v) === 1 && u > v));
-          if (onAxis) { c = '#4e626c'; gc = '#ffe18c'; }
-          else if (onAxisSh) c = '#10171c';
-          if (r === 42 && !onAxis) { c = '#25343d'; if ((u + v) % 2 === 0) gc = '#b5944e'; }
-          if (r === 58 && !onAxis) c = '#202d35';
-        }
-      }
-      if (c) plot(ring, i + 69, j + 69, c);
-      if (gc) plot(glowC, i + 69, j + 69, gc);
-    }
-  }
-  // 外圈八方三爻微刻卦象
-  for (let sec = 0; sec < 8; sec++) {
-    const ang = sec * PI / 4 + PI / 8;
-    const ca = cos(ang);
-    const sa = sin(ang);
-    const tx = -sa;
-    const ty = ca;
-    for (let b = 0; b < 3; b++) {
-      const rad = 51 + b * 3;
-      const solid = ((sec >> b) & 1) === 1;
-      for (let p = -4; p <= 4; p++) {
-        if (!solid && abs(p) <= 1) continue;
-        const px = 69 + ca * rad + tx * p;
-        const py = 69 + sa * rad + ty * p;
-        plot(ring, px, py, b === 1 ? '#54666e' : '#44545c');
-        plot(glowC, px, py, '#d4b062');
-      }
-    }
-  }
-  // 五行灵珠微嵌
-  const fiveGems = [
-    ['#d9b252', '#fff0b5'],
-    ['#4ab386', '#a8ffd8'],
-    ['#4f9fcf', '#b3e8ff'],
-    ['#c95c4e', '#ffbaab'],
-    ['#9a74bd', '#e5ccff'],
-  ];
-  for (let k = 0; k < 5; k++) {
-    const ang = -PI / 2 + k * tau / 5;
-    const gx = round(69 + cos(ang) * 26);
-    const gy = round(69 + sin(ang) * 26);
-    const [gMain, gHi] = fiveGems[k];
-    plot(ring, gx - 2, gy - 2, '#0d1419', 5, 5);
-    plot(ring, gx - 1, gy - 1, gMain, 3, 3);
-    plot(ring, gx - 1, gy - 1, gHi, 1, 1);
-    plot(glowC, gx - 1, gy - 1, gHi, 3, 3);
-  }
-  for (const [rx, ry] of [[69, 2], [69, 136], [2, 69], [136, 69]]) {
-    plot(ring, rx - 2, ry - 2, '#0c1216', 5, 5);
-    plot(ring, rx - 1, ry - 1, '#62757e', 3, 3);
-    plot(ring, rx - 1, ry - 1, '#b5c8cf', 1, 1);
-    plot(ring, rx, ry, '#8ca0a8', 1, 1);
+  // 柔光只照亮按钮旁的石面，不再根据旧盘面的刻线生成描边。
+  const light = glowC.createRadialGradient(192, 192, 47, 192, 192, 182);
+  light.addColorStop(0, '#ffbe58ee');
+  light.addColorStop(0.18, '#ffad4277');
+  light.addColorStop(0.52, '#ff94292c');
+  light.addColorStop(1, '#ff942900');
+  glowC.fillStyle = light;
+  glowC.fillRect(0, 0, 384, 384);
+  // 稀疏的金色光尘随柔光一起运动。
+  for (let i = 0; i < 24; i++) {
+    const a = i * 2.4;
+    const r = 68 + (i * 37) % 77;
+    const x = 192 + Math.cos(a) * r;
+    const y = 192 + Math.sin(a) * r;
+    const size = i % 3 + 1;
+    const dust = glowC.createRadialGradient(x, y, 0, x, y, size * 3);
+    dust.addColorStop(0, '#fff7bc');
+    dust.addColorStop(0.23, '#ffd274c0');
+    dust.addColorStop(1, '#ffb44300');
+    glowC.fillStyle = dust;
+    glowC.fillRect(x - 10, y - 10, 20, 20);
   }
 
   // 41×41 冷银金太极八卦徽章
@@ -516,9 +453,10 @@ export function buildBaguaTextures(): BaguaTextures {
     return t;
   };
 
+  const ringGlow = Texture.from(glowCv);
+  ringGlow.source.scaleMode = 'linear';
   return {
-    ring: toTex(ringCv),
-    ringGlow: toTex(glowCv),
+    ringGlow,
     taijiSeal: toTex(sealCv),
     medallion: makeMedallion(false),
     medallionHi: makeMedallion(true),

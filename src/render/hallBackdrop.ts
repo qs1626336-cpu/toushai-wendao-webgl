@@ -1,57 +1,30 @@
 import { Texture } from 'pixi.js';
 
-function surface(width: number, height: number) {
-  const c = document.createElement('canvas');
-  c.width = width;
-  c.height = height;
-  return c.getContext('2d')!;
-}
-function linear(ctx: CanvasRenderingContext2D) {
-  const t = Texture.from(ctx.canvas);
-  t.source.scaleMode = 'linear';
-  return t;
-}
-
-// 只在切换场景时生成一次半分辨率背景。人物单独渲染，保持原生轮廓。
-export function hallBackdrop(img: HTMLImageElement) {
-  const w = 628,
-    h = 317;
-  const ctx = surface(w, h);
-  const dw = (h * 1.06 * img.naturalWidth) / img.naturalHeight;
-  ctx.filter = 'blur(3.5px) brightness(57%)';
-  ctx.drawImage(img, (w - dw) * 0.26, -h * 0.03, dw, h * 1.06);
-  ctx.filter = 'none';
-  const shade = ctx.createLinearGradient(0, 0, w, 0);
-  shade.addColorStop(0, '#060e16f7');
-  shade.addColorStop(0.2, '#06101994');
-  shade.addColorStop(0.4, '#06101900');
-  shade.addColorStop(0.57, '#050e17bd');
-  shade.addColorStop(0.96, '#050d14de');
-  ctx.fillStyle = shade;
-  ctx.fillRect(0, 0, w, h);
-  const edge = ctx.createLinearGradient(0, 0, 0, h);
-  edge.addColorStop(0, '#03080fbb');
-  edge.addColorStop(0.24, '#03080f00');
-  edge.addColorStop(0.75, '#060b1200');
-  edge.addColorStop(1, '#060b12e0');
-  ctx.fillStyle = edge;
-  ctx.fillRect(0, 0, w, h);
-  return linear(ctx);
-}
-export function hallHighlight(tier: boolean) {
-  const ctx = surface(228, 80);
-  const gradient = ctx.createLinearGradient(0, 0, tier ? 0 : 228, tier ? 80 : 0);
-  gradient.addColorStop(0, tier ? '#8d502200' : '#b6712442');
-  gradient.addColorStop(1, tier ? '#8d502245' : '#b6712400');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 228, 80);
-  const line = ctx.createLinearGradient(0, 0, 228, 0);
-  line.addColorStop(0, tier ? '#ffd07900' : '#ac6c31');
-  line.addColorStop(0.27, tier ? '#ffd079' : '#dfb669');
-  if (tier) line.addColorStop(0.7, '#ffd079');
-  line.addColorStop(1, '#ffd07900');
-  ctx.fillStyle = line;
-  if (!tier) ctx.fillRect(0, 3, 228, 2);
-  ctx.fillRect(0, tier ? 77 : 75, 228, tier ? 3 : 2);
-  return linear(ctx);
+// 舞台和角色分层。台面中心对应大厅脚底 (476, 475)，右侧暗部承托境界说明。
+export function hallBackdrop(courtyard: HTMLImageElement) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2512;
+  canvas.height = 1268;
+  const g = canvas.getContext('2d')!;
+  g.scale(2, 2);
+  g.fillStyle = '#121c27';
+  g.fillRect(0, 0, 1256, 634);
+  g.drawImage(courtyard, 161, 43, 630, 596);
+  const shade = g.createLinearGradient(520, 0, 790, 0);
+  shade.addColorStop(0, '#121c2700');
+  shade.addColorStop(0.44, '#121c2744');
+  shade.addColorStop(0.82, '#121c27f2');
+  shade.addColorStop(1, '#121c27');
+  g.fillStyle = shade;
+  g.fillRect(520, 0, 736, 634);
+  const veil = g.createLinearGradient(0, 0, 0, 634);
+  veil.addColorStop(0, '#101b26ac');
+  veil.addColorStop(0.49, '#101b2600');
+  veil.addColorStop(0.76, '#101b2600');
+  veil.addColorStop(1, '#0d1622ba');
+  g.fillStyle = veil;
+  g.fillRect(0, 0, 1256, 634);
+  const texture = Texture.from(canvas);
+  texture.source.scaleMode = 'linear';
+  return texture;
 }

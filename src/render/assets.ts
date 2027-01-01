@@ -1,3 +1,4 @@
+import { installStoneArt } from './stoneArt';
 import { XUANFU_SHEETS } from './xuanfuSheets';
 import { motionPath } from './xuanfuMotion';
 import { Assets, Texture, TextureSource } from 'pixi.js';
@@ -127,27 +128,21 @@ export type HeroTextures = {
     Partial<Pick<GameTextures['rawImages'], 'taoCast'>>;
 };
 
-const posterUrl = (tier: number) => motionPath + XUANFU_SHEETS[tier].idle.file.replace('.webp', '_still.webp');
-export const HALL_SCENES = [0, 2, 5, 6] as const;
+export type HallTextures = HeroTextures & { courtyard: HTMLImageElement };
 
-// 大厅四境界共享战斗缓存。在开放切换前完成解码，避免点选时更换占位图。
-export async function loadHallTextures(): Promise<HeroTextures> {
-  const decoded = async (url: string) => {
-    const img = await loadHtmlImage(url);
-    await img.decode();
-    return img;
-  };
-  const oldTao = decoded('./assets/tao.png');
-  const scenes: HTMLImageElement[] = [];
-  const idle = await Promise.all(HALL_SCENES.map(async (scene, tier) => {
-    const [bg, hero] = await Promise.all([
-      decoded('./assets/scenes/s' + scene + '.webp'),
-      decoded(posterUrl(tier)),
-    ]);
-    scenes[scene] = bg;
-    return hero;
-  }));
-  return { rawImages: { tao: await oldTao, scenes, xuanfuRealms: {
+const posterUrl = (tier: number) => motionPath + XUANFU_SHEETS[tier].idle.file.replace('.webp', '_still.webp');
+
+// 选角仅取殿堂与四张占位首帧。战斗场景在进入大厅后按原流程预载。
+export async function loadHallTextures(): Promise<HallTextures> {
+  const [atlas, courtyard, tao, idle] = await Promise.all([
+    loadHtmlImage('./assets/ui/stone-ui.webp'),
+    loadHtmlImage('./assets/ui/courtyard.webp'),
+    loadHtmlImage('./assets/tao.png'),
+    Promise.all(XUANFU_SHEETS.map((_, tier) => loadHtmlImage(posterUrl(tier)))),
+  ]);
+  await Promise.all(idle.map(img => img.decode()));
+  installStoneArt(atlas);
+  return { courtyard, rawImages: { tao, scenes: [], xuanfuRealms: {
     idle, orb: new Image(), island: new Image(), edict: new Image(),
   } } };
 }
@@ -316,6 +311,7 @@ export async function loadCoreTextures(
 
 export async function loadAllTextures(onProgress?: (pct: number) => void): Promise<GameTextures> {
   const title = await loadTitleTextures((p) => onProgress?.(Math.round(p * 0.3)));
+  installStoneArt(await loadHtmlImage('./assets/ui/stone-ui.webp'));
   return loadCoreTextures(title, (p) => onProgress?.(30 + Math.round(p * 0.7)));
 }
 

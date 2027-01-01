@@ -1,3 +1,4 @@
+import { art, corners, stonePlate } from './stoneArt';
 import { ATTACK_MS, RELEASE_MS, HIT_MS, COUNTER_HIT_MS, prepareBattleMotion } from './xuanfuMotion';
 import { ColorMatrixFilter, Container, type FederatedPointerEvent, Graphics, Sprite, Text } from 'pixi.js';
 import type { CastOutcome, GameEngine } from '../core/engine';
@@ -212,7 +213,6 @@ export class BattleScene extends Container {
 
   // 持久动态引导图层与节点引用
   private baguaGlowSprite: Sprite | null = null;
-  private centerHaloGfx: Graphics | null = null;
   private holdPulseGfx: Graphics | null = null;
   private bossInfoGlowGfx: Graphics | null = null;
   private enemyHpBox: Container | null = null;
@@ -494,6 +494,27 @@ export class BattleScene extends Container {
     // 审核台使用启动时的临时角色，不通过 startNewRun 写入正式存档。
     this.engine.run.characterId = 'xuanfu';
     this.engine.run.pickedOpening = true;
+    // 定稿对照用初始局与首次黑市。只设置预览数据，复用正常的绘制与交互。
+    if (mode === 'seed' || mode === 'shop_start') {
+      const run = this.engine.run;
+      run.charms = mode === 'seed' ? [5] : [0];
+      if (mode === 'shop_start') {
+        run.coins = 66;
+        run.stageIndex = 2;
+        run.shop = {
+          charms: [2, 3, 1].map(id => ({ id, sold: false, price: CHARMS[id].cost })),
+          curios: [
+            { kind: 'scroll', id: 1, sold: false },
+            { kind: 'relic', id: 3, sold: false },
+            { kind: 'scroll', id: 4, sold: false },
+          ],
+          refreshes: 0, refreshCost: 4, healedThisShop: false, quenchUsed: false,
+        };
+      }
+      this.engine.battle = this.engine.createBattleState(run.stageIndex);
+      this.enter();
+      return;
+    }
     this.engine.run.coins = 58;
     this.engine.run.charms = [0, 9];
     this.engine.run.bag = 1;
@@ -793,7 +814,7 @@ export class BattleScene extends Container {
       const pg = new Graphics();
       drawStonePanel(pg, -280, -40, 560, 80, { fill: 0x131d24, border: 0xd9aa52, alpha: 0.95 });
       pg.rect(-12, -24, 1.5, 48).fill({ color: 0x3d515c });
-      const coinSp = new Sprite(this.textures.bagua.coin);
+      const coinSp = new Sprite(art('coin'));
       coinSp.anchor.set(0.5);
       fitSprite(coinSp, 44, 44);
       coinSp.position.set(-228, 0);
@@ -1485,10 +1506,12 @@ export class BattleScene extends Container {
     const pulse = 0.5 + 0.5 * Math.sin(this.elapsed * 3.4);
     const b = this.engine.battle;
     if (this.baguaGlowSprite) {
-      this.baguaGlowSprite.alpha = !this.busy && b.phase === 'ready' ? 0.22 + pulse * 0.72 : 0;
-    }
-    if (this.centerHaloGfx) {
-      this.centerHaloGfx.alpha = !this.busy && (b.phase === 'seed' || b.phase === 'ready') ? 0.2 + pulse * 0.65 : 0;
+      const glow = this.baguaGlowSprite;
+      const ready = b.phase === 'ready';
+      glow.visible = !this.busy && (ready || b.phase === 'seed');
+      glow.alpha = (ready ? 0.52 : 0.32) + pulse * 0.31;
+      glow.scale.set(0.86 + pulse * 0.12);
+      glow.rotation = this.elapsed * 0.16;
     }
     if (this.holdPulseGfx) {
       this.holdPulseGfx.alpha = !this.busy && b.phase === 'seed' ? 0.25 + pulse * 0.75 : 0;
@@ -1632,7 +1655,6 @@ export class BattleScene extends Container {
     this.tableLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
     this.modalLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
     this.baguaGlowSprite = null;
-    this.centerHaloGfx = null;
     this.holdPulseGfx = null;
     this.bossInfoGlowGfx = null;
     this.enemyHpBox = null;
@@ -1654,6 +1676,8 @@ export class BattleScene extends Container {
     this.buildTable();
 
     if (this.modal) {
+      // 直接进入商店、教程或首领预告时先绘制一帧，遮罩下仍能看到战场。
+      if (this.modal !== 'opening' && !this.busy) this.arenaEngine.render(performance.now());
       if (this.modal === 'result' || this.modal === 'shop') {
         this.arenaEngine.hdRenderer.renderPortrait(
           this.engine.run.characterId,
@@ -1778,37 +1802,41 @@ export class BattleScene extends Container {
     const diff = getDifficulty(run.realm);
 
     const bg = new Graphics();
-    bg.rect(sb.x, sb.y, sb.w, sb.h).fill({ color: 0x151e25 });
-    for (let i = 0; i < 42; i++) {
-      bg.rect((i * 53) % (sb.w - 8), (i * 71) % (sb.h - 8), 5, 2).fill({ color: i % 2 ? 0xffffff : 0x000000, alpha: 0.04 });
-    }
-    bg.moveTo(sb.w - 2, 0).lineTo(sb.w - 2, sb.h).stroke({ color: PALETTE.ironEdge, width: 3 });
-    bg.moveTo(sb.w, 0).lineTo(sb.w, sb.h).stroke({ color: 0x070b0e, width: 2 });
+    bg.texture(art('sidebar'), 0xffffff, sb.x, sb.y, sb.w, sb.h);
     this.sidebarLayer.addChild(bg);
 
-    const px = 14;
-    const pw = sb.w - 28;
-    let y = 14;
+    const px = 19;
+    const pw = sb.w - px * 2;
+    let y = 15;
 
     // 1. 关卡牌（加高排版并彻底防溢出：释放道具骰下方留白，人物被动改至血条上方展示）
     const stageH = 188;
     const stG = new Graphics();
-    drawStonePanel(stG, px, y, pw, stageH, { fill: 0x18232b, border: PALETTE.ironEdge });
+    stG.texture(art('stage'), 0xffffff, px, y, pw, stageH);
     this.sidebarLayer.addChild(stG);
 
-    const mark = new Sprite(this.textures.bagua.taijiSeal);
-    mark.scale.set(1.32);
-    mark.position.set(px + 12, y + 14);
+    const mark = new Sprite(art('seal'));
+    fitSprite(mark, 48, 48);
+    mark.position.set(px + 15, y + 18);
     this.sidebarLayer.addChild(mark);
 
-    const textMaxW = pw - 84;
-    const l1 = makeText(`${st.endless ? '无尽 ' : ''}第 ${st.stageNum} 局 · 第 ${b.used + 1} 回合`, 15.5, PALETTE.goldBright, { bold: true });
-    l1.position.set(px + 72, y + 18);
-    if (l1.width > textMaxW) l1.scale.set(textMaxW / l1.width);
-    const l2 = makeText(`${st.sceneName}（${diff.name}）`, 14, st.endless ? PALETTE.violet : 0xd6eee5, { bold: true });
-    l2.position.set(px + 72, y + 46);
-    if (l2.width > textMaxW) l2.scale.set(textMaxW / l2.width);
-    this.sidebarLayer.addChild(l1, l2);
+    // 局次、回合分列，固定右侧留白，长关卡名独占第二行。
+    const left = px + 72;
+    const right = px + pw - 25;
+    const title = makeText(`第${st.stageNum}局`, 18, 0xffe3bf, { bold: true, stroke: 0x100f17 });
+    const round = makeText(`第${b.used + 1}回合`, 16, 0xffe3bf, { bold: true });
+    const mid = left + (right - left) * 0.48;
+    const place = (label: Text, x: number, cy: number, width: number) => {
+      label.anchor.set(0.5);
+      label.scale.set(Math.min(1, width / label.width));
+      label.position.set(x + width / 2, cy);
+    };
+    place(title, left, y + 29, mid - left - 5);
+    place(round, mid + 5, y + 29, right - mid - 5);
+    stG.rect(mid, y + 21, 1.5, 16).fill(0x788892);
+    const scene = makeText(`${st.sceneName}（${diff.name}）`, 15, st.endless ? PALETTE.violet : 0xd6eee5, { bold: true });
+    place(scene, left, y + 56, right - left);
+    this.sidebarLayer.addChild(title, round, scene);
 
     const stDiv = new Graphics();
     stDiv.rect(px + 14, y + 80, pw - 28, 1.5).fill({ color: 0x334752, alpha: 0.9 });
@@ -1824,7 +1852,7 @@ export class BattleScene extends Container {
       const done = i < posInChap;
       const now = i === posInChap;
       const fill = now ? 0xe8be5a : done ? 0x4ec99c : 0x151f26;
-      const bd = now ? 0xffe49e : done ? 0x1f614c : (i === 5 ? PALETTE.crimson : 0x61747d);
+      const bd = now ? 0xffe49e : done ? 0x1f614c : (i === 5 ? 0x9a4b74 : 0x0b151f);
       stepLine.rect(sx - 6, stepsY, 12, 12).fill({ color: fill });
       stepLine.rect(sx - 6, stepsY, 12, 12).stroke({ color: bd, width: 2 });
     }
@@ -1853,16 +1881,14 @@ export class BattleScene extends Container {
     });
     this.sidebarLayer.addChild(bossPlate);
 
-    const bossLine = makeText(bTag, 12.5, nextBoss === st.stageNum ? 0xff8b7d : PALETTE.amber, {
+    const bossLine = makeText(bTag, 18, nextBoss === st.stageNum ? 0xff8b7d : PALETTE.amber, {
       bold: true,
       align: 'center',
-      wordWrapWidth: pw - 36,
+      wordWrapWidth: pw - 48,
     });
     bossLine.anchor.set(0.5);
     bossLine.position.set(px + pw * 0.5, bossBoxY + bossBoxH * 0.5);
-    if (bossLine.height > bossBoxH - 8) {
-      bossLine.scale.set((bossBoxH - 8) / bossLine.height);
-    }
+    bossLine.scale.set(Math.min(1, (pw - 48) / bossLine.width, (bossBoxH - 12) / bossLine.height));
     this.sidebarLayer.addChild(bossLine);
     y += stageH + 12;
 
@@ -1879,22 +1905,23 @@ export class BattleScene extends Container {
       const cx = px + (i % 2) * (sw + 8);
       const cy = y + Math.floor(i / 2) * (sh + 8);
       const sg = new Graphics();
-      drawStonePanel(sg, cx, cy, sw, sh, { fill: 0x172027, border: isCoin ? 0x7a8a90 : 0x5d7079 });
+      sg.texture(art('stat'), 0xffffff, cx, cy, sw, sh);
       this.sidebarLayer.addChild(sg);
 
-      const kt = makeText(k, 14, isCoin ? 0xf5dfa8 : 0xcad6da);
+      const kt = makeText(k, 15.5, isCoin ? 0xffe4b7 : 0xf1f4f5, { bold: true, stroke: 0x131720 });
       kt.anchor.set(0.5, 0);
       kt.position.set(cx + sw * 0.5 + (isCoin ? 10 : 0), cy + 12);
       this.sidebarLayer.addChild(kt);
       if (isCoin) {
-        const cSp = new Sprite(this.textures.bagua.coin);
+        const cSp = new Sprite(art('coin'));
         fitSprite(cSp, 19, 19);
         cSp.position.set(kt.x - kt.width * 0.5 - 23, cy + 11.5);
         this.sidebarLayer.addChild(cSp);
         this.moneyCardCenter = { x: cx + sw * 0.5, y: cy + 48 };
       }
 
-      const vt = makeText(v, 22, col, { bold: true });
+      const vt = makeText(v, 26, col, { bold: true, stroke: 0x0e1219 });
+      if (vt.width > sw - 20) vt.scale.set((sw - 20) / vt.width);
       vt.anchor.set(0.5);
       vt.position.set(cx + sw * 0.5, cy + 50);
       if (isCoin) this.moneyValueText = vt;
@@ -1909,7 +1936,7 @@ export class BattleScene extends Container {
     drawStonePanel(gg, px, y, pw, gearH, { fill: 0x151e25, border: 0x61747d });
     this.sidebarLayer.addChild(gg);
 
-    const fHead = makeText('符箓', 17, 0xe6d6ae, { bold: true });
+    const fHead = makeText('符箓', 19, 0xe6d6ae, { bold: true });
     fHead.position.set(px + 12, y + 12);
     const fCnt = makeText(`${run.charms.length} / 3`, 14, 0x91a4ad);
     fCnt.anchor.set(1, 0);
@@ -1946,10 +1973,9 @@ export class BattleScene extends Container {
         border: sealed ? PALETTE.crimson : slotBorder,
         rivets: false,
       });
-      if (cid === undefined) {
-        cg.rect(cSlotW * 0.5 - 3, 44, 6, 14).fill({ color: 0x34444d });
-        cg.rect(cSlotW * 0.5 - 3, 39, 6, 4).fill({ color: 0x786a4c });
-        cg.rect(cSlotW * 0.5 - 3, 59, 6, 4).fill({ color: 0x786a4c });
+      if (cid !== undefined && !sealed) {
+        cg.roundRect(2, 2, cSlotW - 4, 98, 5).stroke({ color: slotBorder, width: 3 });
+        cg.roundRect(2, 2, cSlotW - 4, 98, 5).stroke({ color: slotBorder, width: 10, alpha: 0.1 });
       }
       slot.addChild(cg);
 
@@ -1976,7 +2002,7 @@ export class BattleScene extends Container {
           slot.addChild(bgB, bt);
         }
 
-        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2), 14, sealed ? PALETTE.crimson : slotBorder, { bold: true });
+        const nm = makeText(sealed ? '封印' : def.name.slice(0, 2), 16, sealed ? PALETTE.crimson : slotBorder, { bold: true });
         nm.anchor.set(0.5, 0);
         nm.position.set(cSlotW * 0.5, 106);
         slot.addChild(nm);
@@ -1999,7 +2025,7 @@ export class BattleScene extends Container {
 
     // 道具骰槽（含原版 `emptyGem` 像素图标）
     const rHeadY = y + 40 + cSlotH + 12;
-    const rHead = makeText('道具骰', 17, 0xe6d6ae, { bold: true });
+    const rHead = makeText('道具栏', 19, 0xe6d6ae, { bold: true });
     rHead.position.set(px + 12, rHeadY);
     const rCnt = makeText(run.bag !== null ? '1 / 1' : '0 / 1', 14, 0x91a4ad);
     rCnt.anchor.set(1, 0);
@@ -2054,14 +2080,14 @@ export class BattleScene extends Container {
         });
       }
     } else {
-      const egSp = new Sprite(this.textures.bagua.emptyGem);
+      const egSp = new Sprite(art('die'));
       egSp.anchor.set(0.5);
-      egSp.scale.set(1.15);
+      fitSprite(egSp, 36, 36);
       egSp.position.set(36, bagH * 0.5);
       bagBox.addChild(egSp);
-      const rt1 = makeText('空置', 16, 0xcad6da, { bold: true });
+      const rt1 = makeText('空置', 17, 0xcad6da, { bold: true });
       rt1.position.set(68, 14);
-      const rt2 = makeText('黑市装备法器', 13, 0x8ea3ab);
+      const rt2 = makeText('黑市装备法器', 14, 0x8ea3ab);
       rt2.position.set(68, 40);
       bagBox.addChild(rt1, rt2);
       if (!this.busy) {
@@ -2088,6 +2114,10 @@ export class BattleScene extends Container {
       border: isFinal ? PALETTE.crimson : soon ? 0xd4a04a : 0x60737c,
       rivets: false,
     });
+    if (!soon && !isFinal) {
+      ug.clear();
+      stonePlate(ug, 'realm', px+12, untilY, pw-24, 42, 14);
+    }
     this.sidebarLayer.addChild(ug);
     const ut = makeText(
       isFinal ? '终极鬼王 · 问道终战' : soon ? '本局后开放黑市' : `距黑市 ${shopRem} 局`,
@@ -2106,7 +2136,8 @@ export class BattleScene extends Container {
       w: tw,
       h: toolH,
       label: '对局详情',
-      icon: this.textures.ui.menu,
+      skin: 'rivet',
+      icon: art('record'),
       iconSize: 19,
       fontSize: 15,
       disabled: this.busy,
@@ -2123,7 +2154,8 @@ export class BattleScene extends Container {
       w: tw,
       h: toolH,
       label: '牌型规则',
-      icon: this.textures.ui.guide,
+      skin: 'rivet',
+      icon: art('guide'),
       iconSize: 19,
       fontSize: 15,
       disabled: this.busy,
@@ -2149,11 +2181,18 @@ export class BattleScene extends Container {
     const maxEnemyHp = Math.max(1, b.enemyMaxHP);
 
     // 主角中心位于 x = 282 + 93*(1338/500) = 531；pX = a.x + 76 = 358, pW = 346 => 中心恰为 531，与右侧妖王血条(346)完全对称！
+    const frame = new Graphics();
+    frame.rect(a.x, 0, a.w, a.h).stroke({ width: 16, color: 0x131922 });
+    frame.rect(a.x+5, 4, a.w-10, a.h-8).stroke({ width: 5, color: 0x50606b });
+    frame.texture(art('arenaTop'), 0xffffff, a.x, 0, a.w, 15);
+    frame.texture(art('arenaBottom'), 0xffffff, a.x, a.h-12, a.w, 12);
+    corners(frame, 'bracket', a.x, 0, a.w, a.h, 40);
+    this.arenaHudLayer.addChild(frame);
     const pW = 346;
     const pH = 64;
     const pX = a.x + 76;
     const pBox = new Container();
-    pBox.position.set(pX, a.y + 12);
+    pBox.position.set(pX, a.y + 19);
     const hG = new Graphics();
     drawStonePanel(hG, 0, 0, pW, pH, { fill: 0x121b21, border: 0x697c85, alpha: 0.92 });
     drawHalfHpBars(hG, 14, 37, pW - 28, 15, dispPlayerHp, b.maxHpHalf, 0x42ca9b);
@@ -2175,9 +2214,9 @@ export class BattleScene extends Container {
 
     const eW = 346;
     const eH = 64;
-    const eX = a.x + a.w - eW - 76;
+    const eX = a.x + a.w - eW - 88;
     const eBox = new Container();
-    eBox.position.set(eX, a.y + 12);
+    eBox.position.set(eX, a.y + 19);
     const eG = new Graphics();
     drawStonePanel(eG, 0, 0, eW, eH, {
       fill: 0x121b21,
@@ -2290,14 +2329,9 @@ export class BattleScene extends Container {
     }
 
     const gearBtn = new Container();
-    gearBtn.position.set(a.x + a.w - 60, a.y + 14);
-    const gg = new Graphics();
-    drawStonePanel(gg, 0, 0, 46, 46, { fill: 0x1b262e, border: 0x6b7e87 });
-    gearBtn.addChild(gg);
-    const gSp = new Sprite(this.textures.bagua.gear);
-    gSp.anchor.set(0.5);
-    gSp.scale.set(0.85);
-    gSp.position.set(23, 23);
+    gearBtn.position.set(a.x + a.w - 77, a.y + 28);
+    const gSp = new Sprite(art('gear'));
+    fitSprite(gSp, 49, 49);
     gearBtn.addChild(gSp);
     if (!this.busy) {
       gearBtn.eventMode = 'static';
@@ -2319,10 +2353,7 @@ export class BattleScene extends Container {
     const run = this.engine.run;
 
     const bg = new Graphics();
-    bg.rect(t.x, t.y, t.w, t.h).fill({ color: 0x19232a });
-    for (let i = 0; i < 65; i++) {
-      bg.rect(t.x + ((i * 89) % (t.w - 10)), t.y + ((i * 47) % (t.h - 10)), 6, 2).fill({ color: i % 2 ? 0xffffff : 0x000000, alpha: 0.035 });
-    }
+    bg.texture(art('surface'), 0xffffff, t.x, t.y, t.w, t.h);
     bg.moveTo(t.x, t.y).lineTo(t.x + t.w, t.y).stroke({ color: 0x6e828c, width: 3 });
     bg.rect(t.x, t.y + 3, t.w, 4).fill({ color: 0x0c1216 });
     bg.rect(t.x, t.y + 7, t.w, 2).fill({ color: 0x3f5059 });
@@ -2330,7 +2361,7 @@ export class BattleScene extends Container {
 
     // 1. 出骰区顶部标题栏（居中于上方主舞台区，出牌后由双焰 / 终伤无缝接管）
     if (!this.tallyActive) {
-      const cTitle = makeText('出骰区', 24, 0xf0ddb0, { bold: true });
+      const cTitle = makeText('出骰区', 26, 0xf0ddb0, { bold: true });
       cTitle.position.set(m.x + 34, t.y + 42);
       const cCnt = makeText(`${b.selected.length} / 5`, 20, PALETTE.textMuted, { bold: true });
       cCnt.position.set(m.x + 124, t.y + 46);
@@ -2350,13 +2381,7 @@ export class BattleScene extends Container {
     for (let i = 0; i < 5; i++) {
       const slot = this.castSlotRect(i);
       const eg = new Graphics();
-      drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
-      eg.rect(slot.x + 7, slot.y + 7, 14, 3).fill({ color: 0x9c8356 });
-      eg.rect(slot.x + 7, slot.y + 7, 3, 14).fill({ color: 0x9c8356 });
-      eg.rect(slot.x + slot.size - 21, slot.y + slot.size - 10, 14, 3).fill({ color: 0x9c8356 });
-      eg.rect(slot.x + slot.size - 10, slot.y + slot.size - 21, 3, 14).fill({ color: 0x9c8356 });
-      eg.rect(slot.cx - 6, slot.cy - 6, 12, 12).fill({ color: 0x6e6045 });
-      eg.rect(slot.cx - 3, slot.cy - 3, 6, 6).fill({ color: 0xa89062 });
+      eg.texture(art('slot'), 0xffffff, slot.x-4, slot.y-4, slot.size+8, slot.size+8);
       this.tableLayer.addChild(eg);
 
       const die = selectedList[i];
@@ -2399,10 +2424,11 @@ export class BattleScene extends Container {
               ? '先投出 3 颗存骰，再摇 5 颗新骰'
               : b.phase === 'ready'
                 ? '存骰已就位，点击右侧摇骰'
-                : '点选或拖入骰子，满 5 颗自动出手';
-      const fTxt = makeText(tip, 19, b.lastEvents.length && this.formulaOverride === null ? PALETTE.goldBright : 0xcad4d6, {
-        bold: Boolean(b.lastEvents.length && this.formulaOverride === null),
+                : '点选或拖入骰子，满 5 颗自动出手 · 重摇只替换未选的新骰';
+      const fTxt = makeText(tip, 20, b.lastEvents.length && this.formulaOverride === null ? PALETTE.goldBright : 0xcad4d6, {
+        bold: true,
       });
+      if (fTxt.width > m.w - 72) fTxt.scale.set((m.w - 72) / fTxt.width);
       fTxt.anchor.set(0.5);
       fTxt.position.set(m.x + m.w * 0.5, BELOW_CAST_Y);
       this.formulaTextNode = fTxt;
@@ -2411,13 +2437,11 @@ export class BattleScene extends Container {
 
     // 3. 存骰区 + 右侧「全部重洗 [coin] 2」按钮
     const rLine = new Graphics();
-    rLine.moveTo(m.x + 34, RESERVE_LINE_Y).lineTo(m.x + m.w - 34, RESERVE_LINE_Y).stroke({ color: 0x485a63, width: 2 });
-    const midX = m.x + m.w * 0.5;
-    rLine.rect(midX - 5, RESERVE_LINE_Y - 5, 10, 10).fill({ color: 0xb8975c });
+    rLine.texture(art('divider'), 0xffffff, m.x+30, RESERVE_LINE_Y-10, m.w-60, 20);
     this.tableLayer.addChild(rLine);
 
     const visibleKept = b.keep.filter((d) => !this.hiddenDieIds.has(d.id) && !b.selected.includes(d.id)).length;
-    const hTitle = makeText('存骰区', 24, b.phase === 'seed' ? 0xffe9a8 : 0xf0ddb0, { bold: true });
+    const hTitle = makeText('存骰区', 26, b.phase === 'seed' ? 0xffe9a8 : 0xf0ddb0, { bold: true });
     hTitle.position.set(m.x + 36, 712);
     const hCnt = makeText(`${visibleKept} / 3`, 19, PALETTE.textMuted, { bold: true });
     hCnt.position.set(m.x + 38, 748);
@@ -2428,8 +2452,7 @@ export class BattleScene extends Container {
       const slot = this.holdSlotRect(i);
       // 存骰槽底框常驻渲染，骰子化灰消散后自然露出原槽，绝不突兀消失重现
       const eg = new Graphics();
-      drawStonePanel(eg, slot.x, slot.y, slot.size, slot.size, { fill: 0x141d23, border: 0x596c75, rivets: false });
-      eg.rect(slot.cx - 5, slot.cy - 5, 10, 10).fill({ color: 0x6e6045 });
+      eg.texture(art('reserve'), 0xffffff, slot.x-4, slot.y-4, slot.size+8, slot.size+8);
       this.tableLayer.addChild(eg);
 
       const die = b.keep[i];
@@ -2469,7 +2492,7 @@ export class BattleScene extends Container {
       this.tableLayer.addChild(washBtn);
     }
 
-    // 4. 右侧 139×139 玄铁五行八卦石盘 + 5 颗新骰 + 57×57 锻金圆钮
+    // 八卦石盘、5 颗新骰与锻金圆钮
     this.buildBaguaTray();
   }
 
@@ -2477,15 +2500,15 @@ export class BattleScene extends Container {
     const b = this.engine.battle;
     const { x: cx, y: cy } = ZONES.trayCenter;
 
-    const ringSp = new Sprite(this.textures.bagua.ring);
-    ringSp.anchor.set(0.5);
-    ringSp.scale.set(2.8);
-    ringSp.position.set(cx, cy);
+    const ringSp = new Sprite(art('tray'));
+    ringSp.width = 458;
+    ringSp.height = 445;
+    ringSp.position.set(cx-229, cy-210);
     this.tableLayer.addChild(ringSp);
 
     const glowSp = new Sprite(this.textures.bagua.ringGlow);
     glowSp.anchor.set(0.5);
-    glowSp.scale.set(2.8);
+    glowSp.blendMode = 'add';
     glowSp.position.set(cx, cy);
     glowSp.alpha = 0;
     this.baguaGlowSprite = glowSp;
@@ -2506,22 +2529,17 @@ export class BattleScene extends Container {
       }
     }
 
-    // 中央 57×57 四铆钉锻金圆钮（摇盅期间隐藏，显露中枢八卦阵眼！）
+    // 中央锻金圆钮（摇盅期间隐藏，显露中枢八卦阵眼！）
     if (!this.inMotion) {
       const disabled = this.busy || (b.phase === 'choose' && b.redraw <= 0) || b.phase === 'cleared' || b.phase === 'lost';
       const label = b.phase === 'choose' ? '重摇' : '投骰';
 
-      const halo = new Graphics();
-      halo.circle(cx, cy, 66).fill({ color: 0xffe68a, alpha: 0.34 });
-      halo.alpha = 0;
-      this.centerHaloGfx = halo;
-      this.tableLayer.addChild(halo);
 
       const btn = new Container();
       btn.position.set(cx, cy);
-      const medSp = new Sprite(this.textures.bagua.medallion);
+      const medSp = new Sprite(art('medal'));
       medSp.anchor.set(0.5);
-      medSp.scale.set(2.0);
+      fitSprite(medSp, 118, 118);
       if (disabled) {
         medSp.tint = 0x708088;
         medSp.alpha = 0.65;
@@ -2535,8 +2553,8 @@ export class BattleScene extends Container {
       if (!disabled) {
         btn.eventMode = 'static';
         btn.cursor = 'pointer';
-        btn.on('pointerover', () => { medSp.texture = this.textures.bagua.medallionHi; });
-        btn.on('pointerout', () => { medSp.texture = this.textures.bagua.medallion; });
+        btn.on('pointerover', () => { btn.scale.set(1.04); });
+        btn.on('pointerout', () => { btn.scale.set(1); });
         btn.on('pointerdown', () => { btn.scale.set(0.95); });
         btn.on('pointerup', () => {
           btn.scale.set(1.0);
@@ -2553,12 +2571,13 @@ export class BattleScene extends Container {
           ? ''
           : b.phase === 'choose'
             ? (b.redraw
-              ? `剩余重摇 ${b.redraw} / ${b.maxDraw} 次 · 只重摇未选新骰`
+              ? `剩余重摇 ${b.redraw} / ${b.maxDraw} 次`
               : '本局重摇已用完')
             : `本局可重摇 ${b.redraw} 次`;
-    const note = makeText(noteStr, 15.5, 0xcad4d6);
+    const note = makeText(noteStr, 17, 0xf4f2f0, { bold: true, stroke: 0x131822 });
     note.anchor.set(0.5, 0);
-    note.position.set(cx, 788);
+    note.position.set(cx, 777);
+    if (note.width > 198) note.scale.set(198 / note.width);
     this.noteTextNode = note;
     this.tableLayer.addChild(note);
   }

@@ -1,3 +1,4 @@
+import { art, corners, stonePlate, stoneHeader } from './stoneArt';
 import { Container, Graphics, Sprite, type Texture } from 'pixi.js';
 import type { CastOutcome, GameEngine } from '../core/engine';
 import type { GameTextures } from './assets';
@@ -365,7 +366,7 @@ export function renderBattleModal(layer: Container, modal: BattleModalType, host
   }
 
   const mask = new Graphics();
-  mask.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x05090d, alpha: 0.82 });
+  mask.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x05090d, alpha: modal === 'shop' ? 0.69 : 0.8 });
   mask.eventMode = 'static';
   if (['boss_brief', 'guide', 'details', 'settings', 'charm_info', 'bag_info', 'wash_confirm', 'low_pool'].includes(modal)) {
     mask.on('pointerup', () => { closeOverlay(host); });
@@ -401,6 +402,7 @@ function buildOpeningOffer(layer: Container, host: ModalHost): void {
   panel.rect(t.x, t.y, t.w, t.h).fill({ color: PALETTE.ironBg, alpha: 0.99 });
   panel.moveTo(t.x, t.y).lineTo(t.x + t.w, t.y).stroke({ color: PALETTE.ironEdgeHi, width: 3 });
   panel.rect(t.x, t.y + 3, t.w, 4).fill({ color: 0x0b1115 });
+  corners(panel, 'corner', t.x, t.y, t.w, t.h, 38);
   panel.eventMode = 'static';
   layer.addChild(panel);
 
@@ -436,7 +438,8 @@ function buildOpeningOffer(layer: Container, host: ModalHost): void {
     const card = new Container();
     card.position.set(x, cy);
     const cg = new Graphics();
-    drawStonePanel(cg, 0, 0, cw, ch, { fill: 0x141d24, border: tierCol });
+    stonePlate(cg, 'card', 0, 0, cw, ch, 26);
+    if (def.tier > 0) cg.rect(2, 2, cw - 4, ch - 4).stroke({ color: tierCol, width: 2 });
     // 左侧柔和品阶底晕，让高清竖符呼吸悬浮而非硬塞实心框
     cg.ellipse(82, 126, 56, 86).fill({ color: shadeCol, alpha: 0.55 });
     card.addChild(cg);
@@ -477,6 +480,26 @@ function buildOpeningOffer(layer: Container, host: ModalHost): void {
 }
 
 /** 1:1 复刻 v14.2 全屏双栏玄铁黑市（左：行囊/查看骰池/半价出售/回春丹；右：双红灯笼 + 3 符货架 + 5 槽奇珍 + 点击看大字详情与骰面演示） */
+function shelfRule(layer: Container, label: Container, left: number, gap: number) {
+  const rules = new Graphics();
+  const end = label.x - label.width / 2 - gap;
+  const y = label.y + 11;
+  rules.rect(left, y, end - left, 2).fill(0x50606a);
+  rules.rect(2 * label.x - end, y, end - left, 2).fill(0x50606a);
+  layer.addChild(rules);
+}
+
+function inspectHint(card: Container, width: number, height: number) {
+  const label = makeText('点看详情 ·', 12.5, 0xa9bdc5, { align: 'center' });
+  label.anchor.set(0.5);
+  label.position.set(width / 2, height - 69);
+  const lines = new Graphics();
+  const len = (width - label.width) / 2 - 25;
+  lines.rect(16, label.y, len, 1.5).fill(0x53646b);
+  lines.rect(width - 16 - len, label.y, len, 1.5).fill(0x53646b);
+  card.addChild(lines, label);
+}
+
 function buildDualColumnShop(layer: Container, host: ModalHost): void {
   const run = host.engine.run;
   const shop = run.shop ?? host.engine.openShop();
@@ -486,24 +509,26 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   const my = (STAGE_H - mh) * 0.5;
 
   const box = new Graphics();
-  drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
-  box.moveTo(mx, my + 62).lineTo(mx + mw, my + 62).stroke({ color: PALETTE.ironEdge, width: 2 });
+  stonePlate(box, 'sealed', mx, my, mw, mh, 24);
+  box.rect(mx+10, my+60, mw-20, mh-74).fill(0x1e2931);
+  corners(box, 'corner', mx, my, mw, mh, 42);
+  box.texture(art('shopBar'), 0xffffff, mx-1, my, mw+2, 65);
   box.eventMode = 'static';
   layer.addChild(box);
 
   const title = makeText(`黑市 · 第 ${host.engine.battle.index + 1} 局后`, 26, PALETTE.goldBright, { bold: true });
-  title.position.set(mx + 24, my + 15);
+  title.position.set(mx + 29, my + 15);
+  if (title.width > 188) title.scale.set(188 / title.width);
   layer.addChild(title);
 
   const refreshBtn = createButton({
     w: 174,
     h: 42,
     label: `刷新黑市 ${shop.refreshCost}`,
-    icon: host.textures.bagua.coin,
+    icon: art('coin'),
     iconSize: 23,
     disabled: run.coins < shop.refreshCost,
-    fontSize: 15,
+    fontSize: 16.5,
     onClick: () => {
       host.setPendingReplaceOfferIdx(null);
       const r = host.engine.refreshShop();
@@ -519,7 +544,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     h: 42,
     label: '离开黑市 · 下一局 →',
     gold: true,
-    fontSize: 16,
+    fontSize: 17.5,
     onClick: () => {
       soundEngine.tick(4, true);
       host.setPendingReplaceOfferIdx(null);
@@ -535,7 +560,8 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   const lw = 366;
   const lh = mh - 88;
   const lg = new Graphics();
-  drawStonePanel(lg, lx, ly, lw, lh, { fill: 0x121a20, border: PALETTE.ironEdge });
+  stonePlate(lg, 'row', lx-4, ly-2, lw+5, lh+3, 19);
+  corners(lg, 'corner', lx-7, ly-5, lw+11, lh+10, 33);
   layer.addChild(lg);
 
   // ===== 顶部大人物信息展窗（吃掉法器下方多余空白，将人物展示区由 114px 扩大至 206px！） =====
@@ -546,18 +572,22 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   layer.addChild(heroBox);
 
   // 左侧大号实时四阶高清动态待机立绘（高 164px+，清晰锐利、灵动大气）
+  const plinth = new Graphics();
+  plinth.ellipse(lx+85, ly+202, 66, 10).fill(0x18222a).stroke({ color: 0x46545a, width: 2 });
+  plinth.ellipse(lx+85, ly+199, 58, 8).fill(0x39464a).stroke({ color: 0x586268, width: 1.5 });
+  layer.addChild(plinth);
   const heroMask = new Graphics();
   heroMask.rect(lx + 14, ly + 12, 144, heroBoxH - 4).fill({ color: 0xffffff });
   const heroSp = new Sprite(host.heroPortraitTexture);
   heroSp.anchor.set(0.47, 0.87);
-  heroSp.scale.set(0.56);
+  heroSp.scale.set(run.realm === 0 ? 0.66 : 0.56);
   heroSp.position.set(lx + 84, ly + 200);
   heroSp.mask = heroMask;
   layer.addChild(heroMask, heroSp);
 
   const realmInfo = getDifficulty(run.realm);
   const realmCol = [PALETTE.jade, 0x6ecbff, 0xd8a8ff, PALETTE.goldBright][run.realm] ?? PALETTE.jade;
-  const hName = makeText(getCharacter(run.characterId).name, 20, PALETTE.goldBright, { bold: true });
+  const hName = makeText(getCharacter(run.characterId).name, 21, PALETTE.goldBright, { bold: true });
   hName.position.set(lx + 162, ly + 20);
   const hRealm = makeText(`· ${realmInfo.name}`, 14.5, realmCol, { bold: true });
   hRealm.position.set(lx + 162 + hName.width + 6, ly + 25);
@@ -568,10 +598,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   hHp.position.set(lx + lw - 24, ly + 54);
   layer.addChild(hName, hRealm, hHpLbl, hHp);
 
-  const coinSp = new Sprite(host.textures.bagua.coin);
+  const coinSp = new Sprite(art('coin'));
   fitSprite(coinSp, 26, 26);
   coinSp.position.set(lx + 162, ly + 109);
-  const cVal = makeText(`${run.coins} 购买点`, 19, PALETTE.goldBright, { bold: true });
+  const cVal = makeText(`${run.coins} 购买点`, 21, PALETTE.goldBright, { bold: true });
   cVal.position.set(lx + 194, ly + 110);
   layer.addChild(coinSp, cVal);
 
@@ -583,7 +613,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     h: 32,
     label: '查看牌型 / 骰池',
     accent: 0x3b8c74,
-    fontSize: 13,
+    fontSize: 14.5,
     rivets: false,
     onClick: () => {
       soundEngine.tick(2, true);
@@ -597,7 +627,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   // 已装符箓 3 槽（紧接大人物区，点击看详情，右侧售出/折抵）
   const cHead = makeText(
     host.pendingReplaceOfferIdx !== null ? '▼ 点击下方旧符折抵替换' : `已装符箓 (${run.charms.length}/3) · 点看详情或半价出售`,
-    14.5,
+    15.5,
     host.pendingReplaceOfferIdx !== null ? PALETTE.amber : PALETTE.goldBright,
     { bold: true },
   );
@@ -625,7 +655,8 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       if (host.pendingReplaceOfferIdx === null) {
         const baseFill = asc ? vis.fill : [0x12221e, 0x1a1829, 0x221c12][def.tier];
         sg.clear();
-        drawStonePanel(sg, 0, 0, lw - 24, 68, { fill: baseFill, border: vis.border, rivets: false });
+        if (!asc && def.tier === 0) stonePlate(sg, 'owned', 0, 0, lw - 24, 68, 19);
+        else drawStonePanel(sg, 0, 0, lw - 24, 68, { fill: baseFill, border: vis.border, rivets: false });
       }
       const sp = new Sprite(host.textures.charms[cid]);
       sp.anchor.set(0.5);
@@ -635,10 +666,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       if (def.tier === 2) attachImmortalSheen(row, sp, { pseudoGod: asc, intensity: 0.88, phaseOffset: i * 0.7 });
 
       const gradeTag = charmGradeLabel(def.tier, asc);
-      const nm = makeText(asc ? `${def.name} [${gradeTag}]` : def.name, 15.5, asc ? vis.title : PALETTE.goldBright, { bold: true });
+      const nm = makeText(asc ? `${def.name} [${gradeTag}]` : def.name, 16.5, asc ? vis.title : PALETTE.goldBright, { bold: true });
       if (nm.width > 186) nm.scale.set(186 / nm.width);
       nm.position.set(54, 9);
-      const ds = makeText(`${gradeTag}符箓 · 点看详情`, 12.5, asc ? vis.title : 0xa8c8c0);
+      const ds = makeText(`${gradeTag}符箓 · 点看详情`, 13, asc ? vis.title : 0xa8c8c0);
       if (ds.width > 186) ds.scale.set(186 / ds.width);
       ds.position.set(54, 34);
       row.addChild(nm, ds);
@@ -661,7 +692,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
         h: 34,
         label: host.pendingReplaceOfferIdx !== null ? '折抵换' : `售 +${refund}`,
         accent: host.pendingReplaceOfferIdx !== null ? PALETTE.amber : 0xb87e3b,
-        fontSize: 13,
+        fontSize: 14.5,
         rivets: false,
         onClick: () => {
           if (host.pendingReplaceOfferIdx !== null) {
@@ -678,7 +709,8 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       sellB.position.set(lw - 112, 17);
       row.addChild(sellB);
     } else {
-      const et = makeText('空符槽', 14, 0x6c7f88);
+      sg.texture(art('well'), 0xffffff, 12, 10, 48, 48);
+      const et = makeText('空符槽', 14, 0xa0b2be);
       et.anchor.set(0.5);
       et.position.set((lw - 24) * 0.5, 34);
       row.addChild(et);
@@ -730,7 +762,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       h: 34,
       label: `售 +${sellValue(rel.cost)}`,
       accent: 0xb87e3b,
-      fontSize: 13,
+      fontSize: 14.5,
       rivets: false,
       onClick: () => {
         const r = host.engine.sellRelic();
@@ -742,9 +774,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     sRel.position.set(lw - 112, 17);
     relRow.addChild(sRel);
   } else {
-    const et = makeText('法器位空闲 · 装备后每局施法 1 次', 14, 0x7b8f96);
+    relG.texture(art('well'), 0xffffff, 12, 10, 48, 48);
+    const et = makeText('法器位空闲 · 装备后每局施法 1 次', 13.5, 0xa0b2be);
     et.anchor.set(0.5);
-    et.position.set((lw - 24) * 0.5, 34);
+    et.position.set((lw + 20) * 0.5, 34);
     relRow.addChild(et);
   }
   layer.addChild(relRow);
@@ -752,14 +785,14 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   // 底部回春丹行
   const hY = ly + lh - 86;
   const hg = new Graphics();
-  drawStonePanel(hg, lx + 12, hY, lw - 24, 74, { fill: 0x0e2426, border: 0x448a72, rivets: false });
+  stonePlate(hg, 'owned', lx + 12, hY, lw - 24, 74, 19);
   layer.addChild(hg);
-  const pillSp = new Sprite(host.textures.bagua.pill);
-  pillSp.scale.set(1.38);
-  pillSp.position.set(lx + 24, hY + 14);
+  const pillSp = new Sprite(art('potion'));
+  fitSprite(pillSp, 53, 53);
+  pillSp.position.set(lx + 22, hY + 10);
   layer.addChild(pillSp);
 
-  const ht1 = makeText('回春丹 +2.0 血', 16, PALETTE.jade, { bold: true });
+  const ht1 = makeText('回春丹 +2.0 血', 17, PALETTE.jade, { bold: true });
   ht1.position.set(lx + 78, hY + 14);
   const ht2 = makeText(`限购 1 次 · 购后 +3（现价 ${healCost(run)}）`, 12.5, PALETTE.textMuted);
   ht2.position.set(lx + 78, hY + 40);
@@ -769,11 +802,11 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     w: 94,
     h: 40,
     label: shop.healedThisShop ? '已购' : run.hpHalf >= run.maxHpHalf ? '满血' : `${healCost(run)}`,
-    icon: !shop.healedThisShop && run.hpHalf < run.maxHpHalf ? host.textures.bagua.coin : undefined,
+    icon: !shop.healedThisShop && run.hpHalf < run.maxHpHalf ? art('coin') : undefined,
     iconSize: 21,
     disabled: shop.healedThisShop || run.hpHalf >= run.maxHpHalf || run.coins < healCost(run),
     accent: PALETTE.jade,
-    fontSize: 14,
+    fontSize: 15.5,
     rivets: false,
     onClick: () => {
       const r = host.engine.buyHeal();
@@ -792,24 +825,25 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
   const rx = lx + lw + 18;
   const rw = mw - lw - 54;
 
-  // 顶部符箓架标题 + 左右两盏原版红灯笼 (`textures.bagua.lamp`)
+  // 货架标题随解锁进度更新，灯笼跟随文字宽度。
   const openedCharmSlots = run.shopCharmSlots || 3;
   const s1Head = makeText(
     `符箓货架（已开 ${openedCharmSlots} / 4 槽 · 同名重逢摇骰升阶 · 极低概率直出稀世伪阶）`,
-    16.5,
-    0xf0c678,
+    17.5,
+    0xf7dea5,
     { bold: true },
   );
   s1Head.anchor.set(0.5, 0);
   s1Head.position.set(rx + rw * 0.5, ly + 4);
-  const lampL = new Sprite(host.textures.bagua.lamp);
+  const lampL = new Sprite(art('lantern'));
   lampL.anchor.set(0.5);
-  lampL.scale.set(0.95);
+  fitSprite(lampL, 35, 39);
   lampL.position.set(s1Head.x - s1Head.width * 0.5 - 24, ly + 15);
-  const lampR = new Sprite(host.textures.bagua.lamp);
+  const lampR = new Sprite(art('lantern'));
   lampR.anchor.set(0.5);
-  lampR.scale.set(0.95);
+  fitSprite(lampR, 35, 39);
   lampR.position.set(s1Head.x + s1Head.width * 0.5 + 24, ly + 15);
+  shelfRule(layer, s1Head, rx, 48);
   layer.addChild(s1Head, lampL, lampR);
 
   // 4 列符箓货架（左超大竖符 + 右精简必要信息与短简介，点击进入二级详情菜单）
@@ -823,17 +857,13 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     if (!offer) {
       const unlockCost = idx === openedCharmSlots ? nextCharmSlotCost(run) : null;
       const g = new Graphics();
-      drawStonePanel(g, cx, cTop, cW, cH, { fill: 0x10171d, border: 0x485861, rivets: false });
+      g.texture(art('sealed'), 0xffffff, cx, cTop, cW, cH);
+      g.texture(art('chains'), 0xffffff, cx, cTop, cW, 145);
       layer.addChild(g);
-      const lk = new Sprite(host.textures.bagua.lock);
-      lk.anchor.set(0.5);
-      lk.scale.set(1.55);
-      lk.position.set(cx + cW * 0.5, cTop + 82);
-      layer.addChild(lk);
 
       const hint = makeText('秘符封槽\n永久扩充至 4 格符架\n提高重逢升品与稀世机遇', 13.5, PALETTE.textMuted, { align: 'center' });
       hint.anchor.set(0.5, 0);
-      hint.position.set(cx + cW * 0.5, cTop + 128);
+      hint.position.set(cx + cW * 0.5, cTop + 150);
       layer.addChild(hint);
 
       if (unlockCost !== null) {
@@ -841,11 +871,11 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
           w: cW - 24,
           h: 42,
           label: `${unlockCost} 解锁`,
-          icon: host.textures.bagua.coin,
+          icon: art('coin'),
           iconSize: 22,
           disabled: run.coins < unlockCost,
-          gold: run.coins >= unlockCost,
-          fontSize: 15,
+          gold: false,
+          fontSize: 16.5,
           onClick: () => {
             const r = host.engine.unlockShopCharmSlot();
             host.showToast(r.msg);
@@ -870,10 +900,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     const card = new Container();
     card.position.set(cx, cTop);
     const g = new Graphics();
-    drawStonePanel(g, 0, 0, cW, cH, {
-      fill: offer.sold ? 0x12191f : vis.fill,
-      border: offer.sold ? 0x35434b : vis.border,
-    });
+    g.texture(art('card'), offer.sold ? 0x838a92 : 0xffffff, 0, 0, cW, cH);
+    if (!offer.sold && vis.border !== PALETTE.jade) {
+      g.rect(2, 2, cW-4, cH-4).stroke({ color: vis.border, width: 2.5, alpha: 0.74 });
+    }
     if ((isDirectPseudo || isGambleAscend) && !offer.sold) {
       g.ellipse(60, 108, 48, 84).fill({ color: vis.border, alpha: 0.14 });
       if (def.tier === 2) {
@@ -897,7 +927,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     const infoX = 114;
     const infoW = cW - infoX - 10;
 
-    let curY = 14;
+    let curY = 18;
     if ((isDirectPseudo || isGambleAscend) && !offer.sold) {
       const tagLabel = isDirectPseudo ? `稀世·${targetPseudoName}` : `摇骰升${targetPseudoName}`;
       const pill = makeText(tagLabel, 11.5, vis.badgeTxt, { bold: true });
@@ -910,13 +940,13 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       card.addChild(bg, pill);
       curY += 25;
     } else {
-      const gTag = makeText(`◆ ${GRADES[def.tier]}符箓`, 12, offer.sold ? 0x677982 : vis.title, { bold: true });
-      gTag.position.set(infoX, curY + 2);
+      const gTag = makeText(`• ${GRADES[def.tier]}符箓`, 13, offer.sold ? 0x677982 : vis.title, { bold: true });
+      gTag.position.set(infoX, curY);
       card.addChild(gTag);
       curY += 24;
     }
 
-    const nm = makeText(def.name, 19.5, offer.sold ? 0x778991 : vis.title, { bold: true });
+    const nm = makeText(def.name, 20.5, offer.sold ? 0x778991 : vis.title, { bold: true });
     if (nm.width > infoW) nm.scale.set(infoW / nm.width);
     nm.position.set(infoX, curY);
     card.addChild(nm);
@@ -948,7 +978,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
 
     const briefStr = shopCharmBrief(offer.id, isDirectPseudo || isGambleAscend);
     const maxDescH = Math.max(36, cH - 82 - curY);
-    let ds = makeText(briefStr, 13.5, offer.sold ? 0x6e8088 : PALETTE.textCream, { wordWrapWidth: infoW });
+    let ds = makeText(briefStr, 14.5, offer.sold ? 0x6e8088 : PALETTE.textCream, { wordWrapWidth: infoW });
     if (ds.height > maxDescH) {
       ds.destroy();
       ds = makeText(briefStr, 12, offer.sold ? 0x6e8088 : PALETTE.textCream, { wordWrapWidth: infoW });
@@ -956,9 +986,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     ds.position.set(infoX, curY);
     card.addChild(ds);
 
-    const tap = makeText('点看详情 ▸', 11.5, 0x8fb8b2);
-    tap.position.set(infoX, cH - 76);
-    card.addChild(tap);
+    inspectHint(card, cW, cH);
 
     // 点击卡片弹出二级详情菜单（完整规则 + 真实像素骰面演示 + 快捷操作）
     const clickZone = new Graphics();
@@ -994,12 +1022,12 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       w: cW - 24,
       h: 42,
       label: btnLabel,
-      icon: offer.sold ? undefined : host.textures.bagua.coin,
+      icon: offer.sold ? undefined : art('coin'),
       iconSize: 22,
       disabled: offer.sold || !canAffordCharm,
       gold: !offer.sold && canAffordCharm && !isGambleAscend,
       accent: isGambleAscend ? vis.border : isDirectPseudo ? vis.border : undefined,
-      fontSize: 14.5,
+      fontSize: 16,
       onClick: () => {
         if (isGambleAscend) {
           // 同名重逢升阶：先打开升级规则与摇骰说明确认弹窗，玩家明确规则后再进摇骰仪式！
@@ -1029,9 +1057,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
 
   // 右下：5 格奇珍货架（超大原画悬浮主角 + 极简去框简介，点击进二级详情菜单）
   const s2Y = cTop + cH + 14;
-  const s2Head = makeText(`奇珍货架 · 悟道卷与法器混池（已开 ${run.shopSlots} / 5 槽 · 点击卡片看详情）`, 16.5, 0xf0c678, { bold: true });
+  const s2Head = makeText(`奇珍货架 · 悟道卷与法器混池（已开 ${run.shopSlots} / 5 槽 · 点击卡片看详情）`, 17.5, 0xf7dea5, { bold: true });
   s2Head.anchor.set(0.5, 0);
   s2Head.position.set(rx + rw * 0.5, s2Y);
+  shelfRule(layer, s2Head, rx, 16);
   layer.addChild(s2Head);
 
   const wTop = s2Y + 30;
@@ -1045,11 +1074,11 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     if (!cur) {
       const unlockCost = idx === run.shopSlots ? nextSlotCost(run) : null;
       const g = new Graphics();
-      drawStonePanel(g, wx, wTop, wCardW, wH, { fill: 0x10171d, border: 0x485861, rivets: false });
+      g.texture(art('sealed'), 0xffffff, wx, wTop, wCardW, wH);
       layer.addChild(g);
-      const lk = new Sprite(host.textures.bagua.lock);
+      const lk = new Sprite(art('lockLarge'));
       lk.anchor.set(0.5);
-      lk.scale.set(1.5);
+      fitSprite(lk, 45, 54);
       lk.position.set(wx + wCardW * 0.5, wTop + 92);
       layer.addChild(lk);
 
@@ -1063,10 +1092,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
           w: wCardW - 22,
           h: 40,
           label: `${unlockCost} 解锁`,
-          icon: host.textures.bagua.coin,
+          icon: art('coin'),
           iconSize: 22,
           disabled: run.coins < unlockCost,
-          fontSize: 15,
+          fontSize: 16.5,
           onClick: () => {
             const r = host.engine.unlockShopSlot();
             host.showToast(r.msg);
@@ -1083,12 +1112,15 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     const isScroll = cur.kind === 'scroll';
     const sc = isScroll ? SCROLLS[cur.id] : null;
     const rel = !isScroll ? RELICS[cur.id] : null;
-    const col = isScroll ? 0x79efb6 : [PALETTE.jade, PALETTE.violet, PALETTE.goldBright][rel!.tier];
+    const col = isScroll ? 0x95dfbf : [0x95dfbf, PALETTE.violet, PALETTE.goldBright][rel!.tier];
 
     const card = new Container();
     card.position.set(wx, wTop);
     const g = new Graphics();
-    drawStonePanel(g, 0, 0, wCardW, wH, { fill: 0x151f26, border: cur.sold ? 0x34424a : col });
+    g.texture(art('subcard'), cur.sold ? 0x848690 : 0xffffff, 0, 0, wCardW, wH);
+    if (!cur.sold && !isScroll && rel!.tier > 0) {
+      g.rect(2, 2, wCardW-4, wH-4).stroke({ color: col, width: 2, alpha: 0.66 });
+    }
     card.addChild(g);
 
     // 上半区：超大法器 / 悟道卷本体直接悬浮，无多余小框
@@ -1108,7 +1140,7 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
     const nmText = isScroll
       ? (scrollLv > 0 ? `${sc!.name} Lv.${scrollLv}` : sc!.name)
       : rel!.name;
-    const nm = makeText(nmText, scrollLv > 0 ? 17 : 18.5, cur.sold ? 0x6f818a : col, { bold: true });
+    const nm = makeText(nmText, scrollLv > 0 ? 17.5 : 19.5, cur.sold ? 0x6f818a : col, { bold: true });
     if (nm.width > maxTxtW) nm.scale.set(maxTxtW / nm.width);
     nm.anchor.set(0.5, 0);
     nm.position.set(wCardW * 0.5, 146);
@@ -1125,34 +1157,31 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
         ? `永久 +${firstC}点 +${firstM}倍`
         : `永久 +${firstC}~${maxC}点 +${firstM}~${maxM}倍`;
 
-      const l1 = makeText(targetNames, 13.5, cur.sold ? 0x6a7c84 : PALETTE.textCream, { bold: true, align: 'center' });
+      const l1 = makeText(targetNames, 14.5, cur.sold ? 0x6a7c84 : PALETTE.textCream, { bold: true, align: 'center' });
       if (l1.width > maxTxtW) l1.scale.set(maxTxtW / l1.width);
       l1.anchor.set(0.5, 0);
       l1.position.set(wCardW * 0.5, line1Y);
 
-      const l2 = makeText(deltaStr, 12.5, scrollLv > 0 ? 0x7ef0be : PALETTE.goldBright, { bold: true });
+      const l2 = makeText(deltaStr, 13.5, scrollLv > 0 ? 0x7ef0be : PALETTE.goldBright, { bold: true });
       if (l2.width > maxTxtW) l2.scale.set(maxTxtW / l2.width);
       l2.anchor.set(0.5, 0);
       l2.position.set(wCardW * 0.5, line1Y + Math.ceil(l1.height) + 5);
       card.addChild(l1, l2);
     } else {
       const spSpec = rel!.refineSpec;
-      const b1 = makeText(shopRelicBrief(rel!.id), 13.5, cur.sold ? 0x6a7c84 : PALETTE.textCream, { bold: true, align: 'center' });
+      const b1 = makeText(shopRelicBrief(rel!.id), 14.5, cur.sold ? 0x6a7c84 : PALETTE.textCream, { bold: true, align: 'center' });
       if (b1.width > maxTxtW) b1.scale.set(maxTxtW / b1.width);
       b1.anchor.set(0.5, 0);
       b1.position.set(wCardW * 0.5, line1Y);
 
-      const b2 = makeText(`${GRADES[rel!.tier]}法器 · 炼【${spSpec.mark}】灵骰`, 12, col);
+      const b2 = makeText(`${GRADES[rel!.tier]}法器 · 炼【${spSpec.mark}】灵骰`, 13.5, col);
       if (b2.width > maxTxtW) b2.scale.set(maxTxtW / b2.width);
       b2.anchor.set(0.5, 0);
       b2.position.set(wCardW * 0.5, line1Y + Math.ceil(b1.height) + 5);
       card.addChild(b1, b2);
     }
 
-    const tap = makeText('点看详情 ▸', 11.5, 0x8fb8b2);
-    tap.anchor.set(0.5, 0);
-    tap.position.set(wCardW * 0.5, wH - 76);
-    card.addChild(tap);
+    inspectHint(card, wCardW, wH);
 
     // 点击卡片区打开二级详情菜单（完整说明 + 真实像素骰面演示）
     const hitZone = new Graphics();
@@ -1171,11 +1200,12 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       const b1 = createButton({
         w: wCardW - 20,
         h: 40,
+        gold: true,
         label: cur.sold ? '已售出' : `${sc!.cost} 悟道`,
-        icon: cur.sold ? undefined : host.textures.bagua.coin,
+        icon: cur.sold ? undefined : art('coin'),
         iconSize: 21,
         disabled: cur.sold || run.coins < sc!.cost,
-        fontSize: 14,
+        fontSize: 15.5,
         rivets: false,
         onClick: () => {
           const r = host.engine.buyShopCurio(idx);
@@ -1193,9 +1223,10 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       const bEq = createButton({
         w: bw,
         h: 40,
+        gold: true,
         label: cur.sold ? '已售' : `${eqCost} ${run.bag !== null ? '换' : '装'}`,
         disabled: cur.sold || run.bag === rel!.id || run.coins < eqCost,
-        fontSize: 13,
+        fontSize: 14.5,
         rivets: false,
         onClick: () => {
           const r = host.engine.buyShopCurio(idx, 'equip');
@@ -1209,10 +1240,11 @@ function buildDualColumnShop(layer: Container, host: ModalHost): void {
       const bRef = createButton({
         w: bw,
         h: 40,
+        gold: true,
         label: cur.sold ? '—' : `${rel!.cost} 炼`,
         disabled: cur.sold || run.coins < rel!.cost,
         accent: PALETTE.jade,
-        fontSize: 13,
+        fontSize: 14.5,
         rivets: false,
         onClick: () => {
           host.setPendingRefineIdx(idx);
@@ -1307,7 +1339,7 @@ function buildShopInfoModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 60);
   box.moveTo(mx, my + 62).lineTo(mx + mw, my + 62).stroke({ color: PALETTE.ironEdge, width: 2 });
   box.eventMode = 'static';
   layer.addChild(box);
@@ -1926,14 +1958,14 @@ function buildBossAffixVisual(
       break;
     }
     case 'coin_thief': {
-      const c1 = new Sprite(textures.bagua.coin);
+      const c1 = new Sprite(art('coin'));
       fitSprite(c1, 36, 36);
       c1.position.set(16, cy - 30);
       const t1 = makeText('-2', 20, 0xff7c6e, { bold: true });
       t1.position.set(56, cy - 24);
       const ar = makeText('击杀➔', 14, PALETTE.goldBright, { bold: true });
       ar.position.set(92, cy - 20);
-      const c2 = new Sprite(textures.bagua.coin);
+      const c2 = new Sprite(art('coin'));
       fitSprite(c2, 36, 36);
       c2.position.set(140, cy - 30);
       const t2 = makeText('×2', 20, PALETTE.jade, { bold: true });
@@ -2050,7 +2082,7 @@ function buildBossBriefModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: 0x151820, border: PALETTE.crimson });
-  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x261217 });
+  stoneHeader(box, mx, my, mw, 58, true);
   box.moveTo(mx, my + 60).lineTo(mx + mw, my + 60).stroke({ color: 0x8f3932, width: 2 });
   box.eventMode = 'static';
   layer.addChild(box);
@@ -2168,7 +2200,7 @@ function buildShopPoolModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 58);
   box.moveTo(mx, my + 60).lineTo(mx + mw, my + 60).stroke({ color: PALETTE.ironEdge, width: 2 });
   box.eventMode = 'static';
   layer.addChild(box);
@@ -2312,7 +2344,7 @@ function buildDetailsTabbedModal(layer: Container, host: ModalHost, activeTab: D
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 60);
   box.moveTo(mx, my + 62).lineTo(mx + mw, my + 62).stroke({ color: PALETTE.ironEdge, width: 2 });
   box.eventMode = 'static';
   layer.addChild(box);
@@ -2540,7 +2572,7 @@ function buildTutorialModal(layer: Container, host: TutorialModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 62).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 62);
   box.moveTo(mx, my + 64).lineTo(mx + mw, my + 64).stroke({ color: PALETTE.ironEdge, width: 2 });
   box.eventMode = 'static';
   layer.addChild(box);
@@ -2606,8 +2638,8 @@ function buildTutorialModal(layer: Container, host: TutorialModalHost): void {
     const gap3 = 44;
     const bw = (innerW - gap3 * 2) / 3;
     const b1 = drawTutBox(innerX, bw, '步骤 1', '先投 3 颗存骰\n再摇 5 颗新骰');
-    const med = new Sprite(host.textures.bagua.medallion);
-    med.anchor.set(0.5); med.scale.set(1.55); med.position.set(bw * 0.5, 114);
+    const med = new Sprite(art('medal'));
+    med.anchor.set(0.5); fitSprite(med, 88, 88); med.position.set(bw * 0.5, 114);
     const ml = makeText('投骰', 20, 0x2b1707, { bold: true });
     ml.anchor.set(0.5); ml.position.set(bw * 0.5, 114);
     b1.addChild(med, ml);
@@ -2795,7 +2827,7 @@ function buildCharmInspectModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: asc ? vis.border : PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 58);
   box.eventMode = 'static';
   layer.addChild(box);
 
@@ -2881,7 +2913,7 @@ function buildBagInspectModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 58);
   box.eventMode = 'static';
   layer.addChild(box);
 
@@ -2969,7 +3001,7 @@ function buildWashConfirmModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 58);
   box.eventMode = 'static';
   layer.addChild(box);
 
@@ -3021,7 +3053,7 @@ function buildLowPoolModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.amber });
-  box.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 58);
   box.eventMode = 'static';
   layer.addChild(box);
 
@@ -3049,7 +3081,7 @@ function buildLowPoolModal(layer: Container, host: ModalHost): void {
       w: 170,
       h: 46,
       label: '全部重洗 · 2 点',
-      icon: host.textures.bagua.coin,
+      icon: art('coin'),
       iconSize: 22,
       fontSize: 15.5,
       onClick: () => {
@@ -3081,7 +3113,7 @@ function buildSettingsModal(layer: Container, host: ModalHost): void {
 
   const box = new Graphics();
   drawStonePanel(box, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.ironEdgeHi });
-  box.rect(mx + 2, my + 2, mw - 4, 60).fill({ color: 0x131c22 });
+  stoneHeader(box, mx, my, mw, 60);
   box.eventMode = 'static';
   layer.addChild(box);
 
@@ -3199,6 +3231,7 @@ function buildResultModal(layer: Container, host: ModalHost): void {
   // 1. 整屏极简透明黑幕（无厚重边框与层叠卡片框，直接以游戏美术资产呈现）
   const curtain = new Graphics();
   curtain.rect(0, 0, STAGE_W, STAGE_H).fill({ color: 0x04080e, alpha: 0.82 });
+  corners(curtain, 'bracket', 0, 0, STAGE_W, STAGE_H, 46);
   // 上下微光氛围细线
   curtain.rect(0, 0, STAGE_W, 3).fill({ color: accent, alpha: 0.45 });
   curtain.rect(0, STAGE_H - 3, STAGE_W, 3).fill({ color: accent, alpha: 0.3 });
@@ -3460,7 +3493,7 @@ function buildResultModal(layer: Container, host: ModalHost): void {
   if (won && b.receipt) {
     const rewLbl = makeText('斩魔赏金入账', 15.5, 0x9fb5be, { bold: true });
     rewLbl.position.set(rx, 574);
-    const coinSp = new Sprite(host.textures.bagua.coin);
+    const coinSp = new Sprite(art('coin'));
     coinSp.anchor.set(0, 0.5);
     fitSprite(coinSp, 52, 52);
     coinSp.position.set(rx, 630);
@@ -3608,7 +3641,7 @@ function buildRefinePickModal(layer: Container, host: ModalHost): void {
 
   const g = new Graphics();
   drawStonePanel(g, mx, my, mw, mh, { fill: PALETTE.ironBg, border: PALETTE.goldMid });
-  g.rect(mx + 2, my + 2, mw - 4, 58).fill({ color: 0x131c22 });
+  stoneHeader(g, mx, my, mw, 58);
   g.eventMode = 'static';
   layer.addChild(g);
 

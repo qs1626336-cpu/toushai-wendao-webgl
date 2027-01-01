@@ -1,3 +1,4 @@
+import { art, corners, stonePlate, type Art } from './stoneArt';
 import { Container, Graphics, Sprite, Text, TextStyle, type Texture } from 'pixi.js';
 import type { ElementType } from '../core/types';
 
@@ -53,7 +54,7 @@ export function makeText(
     breakWords: true,
     stroke: opts?.stroke !== undefined ? { color: opts.stroke, width: Math.max(2, Math.round(size * 0.14)) } : undefined,
   });
-  return new Text({ text: content, style });
+  return new Text({ text: content, style, resolution: 2 });
 }
 
 /** 将精灵按原图纵横比等比缩放，使其严丝合缝地落入 maxW × maxH 展示框内 */
@@ -65,7 +66,7 @@ export function fitSprite(sp: Sprite, maxW: number, maxH: number): number {
   return sc;
 }
 
-/** 1:1 还原 v14.2 玄铁石刻 + 冷银四铆钉 + 内凹暗槽面板 */
+/** 玄铁面板。封面阶段无图集，保留原有绘制方式。 */
 export function drawStonePanel(
   g: Graphics,
   x: number,
@@ -77,6 +78,19 @@ export function drawStonePanel(
   const fill = opts?.fill ?? PALETTE.ironCard;
   const border = opts?.border ?? PALETTE.ironEdge;
   const alpha = opts?.alpha ?? 0.98;
+
+  if (art('row') && w >= 40 && h >= 28 && alpha >= 0.8) {
+    const large = w >= 470 && h >= 230;
+    const edge = large ? 21 : Math.min(13, Math.floor(h / 3));
+    g.rect(x+2, y+3, w, h).fill({ color: 0x05090c, alpha: 0.6 });
+    stonePlate(g, large ? 'sealed' : 'row', x, y, w, h, edge);
+    g.rect(x+5, y+5, w-10, h-10).fill({ color: fill, alpha: large ? 0.42 : 0.33 });
+    if (border !== PALETTE.ironEdge) {
+      g.rect(x+2, y+2, w-4, h-4).stroke({ color: border, width: 1.6, alpha: 0.65 });
+    }
+    if (large && opts?.rivets !== false) corners(g, 'corner', x-1, y-1, w+2, h+2, 33);
+    return g;
+  }
 
   // 外阴影
   g.rect(x + 2, y + 3, w, h).fill({ color: 0x060a0d, alpha: 0.52 });
@@ -112,6 +126,7 @@ export function createButton(opts: {
   w: number;
   h: number;
   label: string;
+  skin?: Art;
   subLabel?: string;
   icon?: Texture;
   iconSize?: number;
@@ -127,10 +142,11 @@ export function createButton(opts: {
   c.addChild(bg);
 
   const fontSize = opts.fontSize ?? Math.max(13, Math.min(20, Math.round(opts.h * 0.42)));
+  const skin = opts.disabled ? 'disabled' : opts.skin ?? (opts.gold ? 'gold' : opts.rivets ? 'rivet' : 'steel');
   const txtColor = opts.disabled
-    ? 0x768890
+    ? 0xa4b2bc
     : opts.gold
-      ? 0x291607
+      ? 0x45220c
       : PALETTE.textCream;
 
   const lbl = makeText(opts.label, fontSize, txtColor, { bold: true, align: 'center' });
@@ -167,9 +183,30 @@ export function createButton(opts: {
     c.addChild(sub);
   }
 
+  const available = opts.w - 14 - (iconSp ? iconSp.width + 7 : 0);
+  if (lbl.width > available && available > 0) {
+    lbl.scale.set(available / lbl.width);
+    if (iconSp) {
+      iconSp.x = 7 + iconSp.width / 2;
+      lbl.x = opts.w - 7 - lbl.width / 2;
+    }
+  }
   const drawBg = (hover: boolean, down: boolean) => {
     bg.clear();
     const dy = down ? 2 : 0;
+    if (art(skin)) {
+      const height = opts.h - dy;
+      stonePlate(bg, skin, 0, dy, opts.w, height, Math.min(17, Math.round(height * 0.32)),
+        down ? 0xd7d7d7 : 0xffffff);
+      if (opts.accent && skin === 'steel' && !opts.disabled) {
+        bg.roundRect(3, dy+3, opts.w-6, height-6, 4).stroke({ color: opts.accent, alpha: 0.68, width: 1.6 });
+      }
+      if (hover && !down) bg.roundRect(3, 3, opts.w-6, height-7, 4).fill({ color: 0xfff4cd, alpha: 0.13 });
+      lbl.y = baseY + dy * 0.5 - 1;
+      if (iconSp) iconSp.y = lbl.y;
+      if (sub) sub.y = opts.h * 0.72 + dy * 0.5;
+      return;
+    }
     const fill = opts.disabled
       ? 0x141d23
       : opts.gold

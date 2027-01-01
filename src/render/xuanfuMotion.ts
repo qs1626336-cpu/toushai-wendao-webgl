@@ -1,6 +1,7 @@
 import { XUANFU_SHEETS } from './xuanfuSheets';
 
 export const ATTACK_FPS = 30;
+export const IDLE_FPS = 24;
 export const ATTACK_MS = 2000;
 export const RELEASE_FRAME = 21;
 export const RELEASE_MS = RELEASE_FRAME * 1000 / ATTACK_FPS;
@@ -41,17 +42,21 @@ function loadSheet(file: string, compact: boolean): Promise<HTMLImageElement> {
 }
 
 // Keep only the active realm's decoded sheets. Never upload a whole atlas to Pixi.
-let current = { realm: -1, idle: {} as Slot, attack: {} as Slot };
-function request(realm: number, clip: Clip): Slot {
-  if (current.realm !== realm) current = { realm, idle: {}, attack: {} };
+let current = { realm: -1, preferCompact: false, idle: {} as Slot, attack: {} as Slot };
+function request(realm: number, clip: Clip, preferCompact = mobile): Slot {
+  // The large hall portrait needs full-size frames even on a touch screen.
+  // Release its atlas when switching to the smaller mobile battle sprites.
+  if (current.realm !== realm || current.preferCompact !== preferCompact) {
+    current = { realm, preferCompact, idle: {}, attack: {} };
+  }
   const slot = current[clip];
   if (slot.image || slot.pending || performance.now() < (slot.retryAt ?? 0)) return slot;
   const file = XUANFU_SHEETS[realm][clip].file;
-  slot.compact = mobile;
-  slot.pending = loadSheet(file, mobile).catch(error => {
+  slot.compact = preferCompact;
+  slot.pending = loadSheet(file, preferCompact).catch(error => {
     if (current[clip] !== slot) throw error;
-    slot.compact = !mobile;
-    return loadSheet(file, !mobile);
+    slot.compact = !preferCompact;
+    return loadSheet(file, !preferCompact);
   }).then(image => { slot.image = image; }).catch(error => {
     slot.retryAt = performance.now() + 2000;
     console.warn('人物动画暂不可用，稍后重试', error);
@@ -71,11 +76,15 @@ function draw(g: CanvasRenderingContext2D, source: HTMLImageElement, grid: Grid,
     Math.round(x) - ax * scale, Math.round(y) - ay * scale, w * scale, h * scale);
 }
 
+export function idleTick(time: number) {
+  return Math.floor(time * IDLE_FPS + 1e-7);
+}
+
 export function drawIdle(g: CanvasRenderingContext2D, posters: HTMLImageElement[], realm: number,
-                         time: number, x: number, y: number, scale: number) {
+                         time: number, x: number, y: number, scale: number, view: 'hall' | 'battle' = 'battle') {
   const meta = XUANFU_SHEETS[realm];
-  const { image: sheet, compact } = request(realm, 'idle');
-  const frame = Math.floor(time * 24 + 1e-7) % meta.count;
+  const { image: sheet, compact } = request(realm, 'idle', mobile && view !== 'hall');
+  const frame = idleTick(time) % meta.count;
   draw(g, sheet ?? posters[realm], meta.idle, sheet ? (frame + meta.count) % meta.count : 0, x, y, scale, !!sheet && compact);
 }
 
@@ -99,7 +108,7 @@ export class BattleMotion {
       if (Math.abs(start - this.actionStart) > 0.01) {
         this.actionStart = start;
         this.priorOffset = this.idleOffset;
-        this.idleOffset = meta.resume / 24 - (start + ATTACK_MS) / 1000;
+        this.idleOffset = meta.resume / IDLE_FPS - (start + ATTACK_MS) / 1000;
       }
     }
     g.save();
