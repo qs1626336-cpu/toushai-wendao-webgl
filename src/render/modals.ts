@@ -402,7 +402,6 @@ function buildOpeningOffer(layer: Container, host: ModalHost): void {
   panel.rect(t.x, t.y, t.w, t.h).fill({ color: PALETTE.ironBg, alpha: 0.99 });
   panel.moveTo(t.x, t.y).lineTo(t.x + t.w, t.y).stroke({ color: PALETTE.ironEdgeHi, width: 3 });
   panel.rect(t.x, t.y + 3, t.w, 4).fill({ color: 0x0b1115 });
-  corners(panel, 'corner', t.x, t.y, t.w, t.h, 38);
   panel.eventMode = 'static';
   layer.addChild(panel);
 

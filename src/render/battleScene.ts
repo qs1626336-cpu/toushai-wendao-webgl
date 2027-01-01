@@ -1,4 +1,4 @@
-import { art, corners, stonePlate } from './stoneArt';
+import { art, stonePlate } from './stoneArt';
 import { ATTACK_MS, RELEASE_MS, HIT_MS, COUNTER_HIT_MS, prepareBattleMotion } from './xuanfuMotion';
 import { ColorMatrixFilter, Container, type FederatedPointerEvent, Graphics, Sprite, Text } from 'pixi.js';
 import type { CastOutcome, GameEngine } from '../core/engine';
@@ -2182,11 +2182,8 @@ export class BattleScene extends Container {
 
     // 主角中心位于 x = 282 + 93*(1338/500) = 531；pX = a.x + 76 = 358, pW = 346 => 中心恰为 531，与右侧妖王血条(346)完全对称！
     const frame = new Graphics();
-    frame.rect(a.x, 0, a.w, a.h).stroke({ width: 16, color: 0x131922 });
-    frame.rect(a.x+5, 4, a.w-10, a.h-8).stroke({ width: 5, color: 0x50606b });
-    frame.texture(art('arenaTop'), 0xffffff, a.x, 0, a.w, 15);
-    frame.texture(art('arenaBottom'), 0xffffff, a.x, a.h-12, a.w, 12);
-    corners(frame, 'bracket', a.x, 0, a.w, a.h, 40);
+    frame.texture(art('arenaTop'), 0xffffff, a.x, 0, a.w, 12);
+    frame.texture(art('arenaBottom'), 0xffffff, a.x, a.h - 12, a.w, 12);
     this.arenaHudLayer.addChild(frame);
     const pW = 346;
     const pH = 64;
@@ -2501,9 +2498,9 @@ export class BattleScene extends Container {
     const { x: cx, y: cy } = ZONES.trayCenter;
 
     const ringSp = new Sprite(art('tray'));
-    ringSp.width = 458;
-    ringSp.height = 445;
-    ringSp.position.set(cx-229, cy-210);
+    ringSp.width = ZONES.tray.w;
+    ringSp.height = ZONES.tray.h;
+    ringSp.position.set(ZONES.tray.x, ZONES.tray.y);
     this.tableLayer.addChild(ringSp);
 
     const glowSp = new Sprite(this.textures.bagua.ringGlow);
@@ -2575,8 +2572,8 @@ export class BattleScene extends Container {
               : '本局重摇已用完')
             : `本局可重摇 ${b.redraw} 次`;
     const note = makeText(noteStr, 17, 0xf4f2f0, { bold: true, stroke: 0x131822 });
-    note.anchor.set(0.5, 0);
-    note.position.set(cx, 777);
+    note.anchor.set(0.5, 0.5);
+    note.position.set(cx, 782);
     if (note.width > 198) note.scale.set(198 / note.width);
     this.noteTextNode = note;
     this.tableLayer.addChild(note);
