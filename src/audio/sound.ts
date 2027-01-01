@@ -106,7 +106,9 @@ export class SoundEngine {
   private musicBus: GainNode | null = null;
   private duckBus: GainNode | null = null;
   private mountainGain: GainNode | null = null;
-  private mountainSrc: AudioBufferSourceNode | null = null;
+  private mountainEl: HTMLAudioElement | null = null;
+  private mountainDuckTimer: number | null = null;
+  private mountainDuckLevel = 1;
   private synthGain: GainNode | null = null;
   private synthIn: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
@@ -135,7 +137,8 @@ export class SoundEngine {
 
   prefetch(): void {
     if (typeof fetch === 'undefined') return;
-    for (const id of ['charm', 'spellSound', 'freeze', 'mountain']) {
+    this.ensureMountainEl();
+    for (const id of ['charm', 'spellSound', 'freeze']) {
       this.fetchClip(id);
     }
   }
@@ -223,30 +226,50 @@ export class SoundEngine {
           this.applyMix();
         };
       }
+      this.ensureMountainEl();
     } catch {
       this.ctx = null;
     }
   }
 
-  private ensureMountainPlaying(): void {
-    const a = this.ctx;
-    if (!a || a.state !== 'running' || !this.mountainGain || !this.decoded.mountain || this.mountainSrc) return;
-    try {
-      const src = a.createBufferSource();
-      src.buffer = this.decoded.mountain;
-      src.loop = true;
-      src.connect(this.mountainGain);
-      src.onended = () => {
-        if (this.mountainSrc === src) this.mountainSrc = null;
-      };
-      src.start();
-      this.mountainSrc = src;
-    } catch {
-      this.mountainSrc = null;
+  private ensureMountainEl(): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined') return null;
+    if (!this.mountainEl) {
+      const el = new Audio('./audio/mountain.mp3');
+      el.loop = true;
+      el.preload = 'auto';
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.volume = 0;
+      this.mountainEl = el;
+    }
+    return this.mountainEl;
+  }
+
+  private syncMountainEl(fromGesture = false): void {
+    const el = this.ensureMountainEl();
+    if (!el) return;
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const shouldPlay = this.musicOn && !hidden && this.activeScene <= 0;
+    if (!shouldPlay) {
+      el.volume = 0;
+      if (!el.paused) el.pause();
+      return;
+    }
+    el.volume = Math.max(0, Math.min(1, 0.42 * this.mountainDuckLevel));
+    if (el.paused || fromGesture) {
+      try {
+        const p = el.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // 浏览器自动播放受限时，等下一次用户手势解锁。
+      }
     }
   }
 
   unlock(): void {
+    // 必须在用户手势同步栈内直接调用 HTMLAudioElement.play()，满足 iOS WKWebView/Safari 策略。
+    this.syncMountainEl(true);
     if (!this.ctx) this.prepareContext();
     if (!this.ctx) return;
     try {
@@ -260,7 +283,7 @@ export class SoundEngine {
       }
 
       const a = this.ctx;
-      for (const id of ['charm', 'spellSound', 'freeze', 'mountain']) {
+      for (const id of ['charm', 'spellSound', 'freeze']) {
         if (this.started[id] || this.decoded[id]) continue;
         this.started[id] = true;
         this.fetchClip(id).then((buf) => {
@@ -269,7 +292,6 @@ export class SoundEngine {
             buf.slice(0),
             (buffer) => {
               this.decoded[id] = buffer;
-              if (id === 'mountain') this.ensureMountainPlaying();
             },
             () => { this.started[id] = false; },
           );
@@ -299,8 +321,9 @@ export class SoundEngine {
   }
 
   applyMix(): void {
-    if (!this.ctx || !this.fxBus || !this.musicBus) return;
     const hidden = typeof document !== 'undefined' && document.hidden;
+    this.syncMountainEl(false);
+    if (!this.ctx || !this.fxBus || !this.musicBus) return;
     this.fxBus.gain.setTargetAtTime(this.soundOn ? 1 : 0, this.ctx.currentTime, 0.01);
     this.musicBus.gain.setTargetAtTime(this.musicOn && !hidden ? 0.42 : 0, this.ctx.currentTime, 0.08);
     this.syncSceneSynth();
@@ -309,6 +332,16 @@ export class SoundEngine {
   }
 
   duck(level: number, sec: number): void {
+    this.mountainDuckLevel = Math.max(0, Math.min(1, level));
+    if (this.mountainEl && this.musicOn && this.activeScene <= 0) {
+      this.mountainEl.volume = 0.42 * this.mountainDuckLevel;
+    }
+    if (this.mountainDuckTimer !== null) clearTimeout(this.mountainDuckTimer);
+    this.mountainDuckTimer = window.setTimeout(() => {
+      this.mountainDuckLevel = 1;
+      this.mountainDuckTimer = null;
+      this.syncMountainEl(false);
+    }, Math.max(80, Math.round((sec + 0.16) * 1000)));
     if (!this.ctx || !this.duckBus) return;
     const t = this.ctx.currentTime;
     this.duckBus.gain.cancelScheduledValues(t);
@@ -643,6 +676,7 @@ export class SoundEngine {
   }
 
   private syncSceneSynth(): void {
+    this.syncMountainEl(false);
     if (!this.ctx) return;
     const a = this.ctx;
     const t = a.currentTime;
@@ -651,10 +685,7 @@ export class SoundEngine {
 
     if (this.mountainGain) {
       this.mountainGain.gain.cancelScheduledValues(t);
-      this.mountainGain.gain.setTargetAtTime(useSynth ? 0 : 1, t, 0.22);
-    }
-    if (!useSynth && this.musicOn && !hidden && a.state === 'running') {
-      this.ensureMountainPlaying();
+      this.mountainGain.gain.setTargetAtTime(0, t, 0.08);
     }
     if (this.synthGain) {
       this.synthGain.gain.cancelScheduledValues(t);
