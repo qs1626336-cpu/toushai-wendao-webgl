@@ -23,6 +23,13 @@
 
 大厅、战斗、黑市及结算共用四境待机动画。元婴脚下的金阵独立旋转，化神保留原画法阵。开发服务启动后打开 `/?qa=hero&realm=2&spell=0` 查看元婴攻击，可切换四境与七档技能。详情见交接文档。
 
+### 2027-01-01 真机联调修复（`4a00faa` / `bc32000` / `1a62d74`）
+
+- **石刻按钮热区与触屏交互**：`createButton` 显式设置 `hitArea = new Rectangle(0, 0, w, h)`（修复 PixiJS v8 `Graphics.texture()` 不参与点击命中导致需先点文字才能激活按钮热区的问题），并仅在非 `touch` 输入时显示悬停高亮，补齐 `pressed` 校验与 `pointerupoutside` / `pointercancel` 复位。
+- **`rivet` 按钮去暗痕**：`installStoneArt()` 离屏平滑修复「对局详情 / 牌型规则」共用 `rivet` 图块中央的两条横向暗痕，保留四角铆钉与外框斜角高光。
+- **移动端背景音流式播放与 iOS 音频会话**：`mountain.mp3` 改用流式 `HTMLAudioElement` 并在首次手势同步栈内直接 `play()`，避免解码 60 秒立体声 MP3 的阻塞与延迟；新增 `touchend` / `click` 解锁、`AudioContext.onstatechange` 与 `interrupted` 状态恢复；iOS 端在 `AppDelegate.swift` 配置 `AVAudioSession` 为 `.playback` + `.mixWithOthers`，确保静音键下仍可正常播放并自由开关。
+- **开局择符与投骰盘视觉对齐**：移除开局三选一面板多余四角装饰；移除战场外框重叠描边与 `bracket` 角标，投骰盘 `tray` 精确对齐 `ZONES.tray`（`1160, 374, 460×444`），重摇提示文字垂直居中于底部横幅（`y = 782`）。
+
 ### V18.7.1 开屏视频全端兼容预缓冲与大厅视觉精修
 
 - **开屏视频全端流畅起播**：支持 MSE 的设备先完整预下载入内存再预追加两轮（~11.5 秒）无感循环，并在首轮追加后立即静音起播驱动解码；不支持 MSE 的设备（如 iPhone Safari）直接走原生 HTTP 缓冲循环（不使用 `blob:` URL），超时不隐藏视频并由首次触摸手势兜底解锁；封面阶段延后大厅与战斗后台预载，彻底消除首播卡顿与手机端卡死静态图问题。

@@ -24,6 +24,13 @@
 4. 日常验收跳过手机临时链接。电脑和 App 都正常时，偶发的临时链接缺图先记录。若同一素材反复失败或正式试玩也有问题，先查请求路径、部署文件和缓存。App 若反复缺图、黑屏、闪退或持续变卡，优先排查后再继续加美术。局部错位、动画偏差按具体问题修正。
 5. 推送主分支时执行下文的发布流程，再用手机检查正式试玩地址。网页和 App 分别记录结果。
 
+## 2027-01-01 石刻 UI 联调与 iOS 音频修复（`4a00faa` / `bc32000` / `1a62d74`）
+
+- **PixiJS v8 `stonePlate` 命中铁律（`src/render/theme.ts`）**：`Graphics.texture()` 指令不含 `path`，`GraphicsContext.containsPoint()` 会直接跳过。`createButton` 已显式设置 `c.hitArea = new Rectangle(0, 0, opts.w, opts.h)`，并仅对非 `touch` 输入渲染悬停态、补齐 `pressed` 校验与 `pointerupoutside` / `pointercancel` 复位。后续新增任何仅用 `texture()` 绘制的可点击组件都必须显式设置 `hitArea` 或垫透明 `fill`。
+- **`rivet` 图块去暗痕（`src/render/stoneArt.ts`）**：`installStoneArt()` 仅对 `rivet`（`[1658, 1504, 211, 96]`）的中央区域（`x: 30..189, y: 19..72`）做渐变填充去暗痕，保留四角铆钉、外框与斜角高光，无需重新有损压缩整张 `stone-ui.webp`。
+- **流式背景音与 iOS 音频会话（`src/audio/sound.ts`、`src/main.ts`、`ios/App/App/AppDelegate.swift`）**：第一秘境 `mountain.mp3` 改为流式 `HTMLAudioElement`（`loop` / `preload="auto"` / `playsinline`），在 `unlock()` 同步手势栈内直接 `play()`；开关音乐、切后台、切秘境与 `duck()` 全部联动；`AudioContext` 增加 `onstatechange` 与 `interrupted` 恢复，音频拉取失败时清理 `cache` 允许重试；iOS 端设置 `AVAudioSession` 为 `.playback` + `.mixWithOthers`。
+- **开局择符与投骰盘对齐（`src/render/modals.ts`、`src/render/battleScene.ts`）**：移除 `buildOpeningOffer` 多余 `corners` 装饰；移除 `arenaHudLayer` 冗余 `stroke` 与 `bracket` 角标；`tray` 对齐 `ZONES.tray`（`1160, 374, 460×444`），重摇提示文字改为 `anchor(0.5, 0.5)` 居中于 `y = 782`。
+
 ## 玄符道四境待机与施法
 
 - 玄符道四境使用 `public/assets/hero/motion/` 透明 WebP 图集。`src/render/xuanfuSheets.ts` 记录网格与脚底锚点，`xuanfuMotion.ts` 负责当前境界加载、任意待机帧起手与收招。各境界首帧用于加载占位。旧的分段骨骼与风轮叠加不再用于正式四境动画。
